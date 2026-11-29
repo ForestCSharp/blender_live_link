@@ -1,9 +1,12 @@
 #version 450
 
-// GGX-prefilters one probe's relit radiance entry into its specular atlas tile.
+// GGX-prefilters one probe's relit radiance entry into its specular atlas tile
+// via imageStore, avoiding full-atlas LOAD_OP_LOAD / STORE_OP_STORE traffic.
 
 #include "shared/octahedral_helpers.h"
 #include "shared/sampling.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(push_constant) uniform PrefilterParams
 {
@@ -13,9 +16,12 @@ layout(push_constant) uniform PrefilterParams
 	int probe_index;			// radiance atlas slot
 	int radiance_total_size;
 	int radiance_entry_size;
+	int slot_origin_x;
+	int slot_origin_y;
 };
 
 layout(set = 0, binding = 0) uniform sampler2D radiance_tex;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D out_specular;
 
 vec3 sample_radiance(vec3 direction)
 {
@@ -23,17 +29,22 @@ vec3 sample_radiance(vec3 direction)
 		direction, probe_index, radiance_total_size, radiance_entry_size)).rgb;
 }
 
-layout(location = 0) in vec2 uv;
-layout(location = 0) out vec4 out_color;
-
 void main()
 {
-	vec2 octahedral_coords = make_padded_atlas_uv(uv, float(atlas_entry_size));
-	vec3 reflection_direction = octahedral_decode(octahedral_coords);
+	const ivec2 local = ivec2(gl_GlobalInvocationID.xy);
+	if (local.x >= atlas_entry_size || local.y >= atlas_entry_size)
+	{
+		return;
+	}
+
+	const vec2 uv = (vec2(local) + 0.5) / float(atlas_entry_size);
+	const vec2 octahedral_coords = make_padded_atlas_uv(uv, float(atlas_entry_size));
+	const vec3 reflection_direction = octahedral_decode(octahedral_coords);
+	const ivec2 texel = ivec2(slot_origin_x, slot_origin_y) + local;
 
 	if (roughness <= 0.00001)
 	{
-		out_color = vec4(sample_radiance(reflection_direction), 1.0);
+		imageStore(out_specular, texel, vec4(sample_radiance(reflection_direction), 1.0));
 		return;
 	}
 
@@ -54,5 +65,5 @@ void main()
 			weight += n_dot_l;
 		}
 	}
-	out_color = vec4(accumulated / max(weight, 0.00001), 1.0);
+	imageStore(out_specular, texel, vec4(accumulated / max(weight, 0.00001), 1.0));
 }

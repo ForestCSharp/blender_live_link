@@ -1,0 +1,86 @@
+#version 450
+
+// Projects one probe's capture cubemaps into its entry_size^2 slot of the
+// moments atlas and three geometry-cache atlases via imageStore, avoiding
+// full-atlas LOAD_OP_LOAD / STORE_OP_STORE traffic on TBDR GPUs.
+
+#include "shared/octahedral_helpers.h"
+#include "shared/sampling.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform Params
+{
+	int slot_origin_x;
+	int slot_origin_y;
+	int atlas_entry_size;
+	int _pad;
+};
+
+layout(set = 0, binding = 0) uniform samplerCube cubemap_depth_tex;
+layout(set = 0, binding = 1) uniform samplerCube cache_surface_cube;
+layout(set = 0, binding = 2) uniform samplerCube cache_normal_cube;
+layout(set = 0, binding = 3) uniform samplerCube cache_hit_cube;
+
+layout(set = 0, binding = 4, rgba32f) uniform writeonly image2D out_moments;
+layout(set = 0, binding = 5, rgba8) uniform writeonly image2D out_cache_surface;
+layout(set = 0, binding = 6, rgba8) uniform writeonly image2D out_cache_normal;
+layout(set = 0, binding = 7, rg32f) uniform writeonly image2D out_cache_hit;
+
+#define CUBE_MOMENT_BLUR_IMPORTANCE_SAMPLE_COUNT 64u
+#define CUBE_MOMENT_BLUR_POWER_COSINE_EXPONENT 32.0
+
+void build_orthonormal_basis(vec3 n, out vec3 tangent, out vec3 bitangent)
+{
+	// Branchless orthonormal basis (Frisvad-style) to avoid direction seam artifacts.
+	float s = signNotZero(n.z);
+	float a = -1.0 / (s + n.z);
+	float b = n.x * n.y * a;
+	tangent = normalize(vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x));
+	bitangent = normalize(vec3(b, s + n.y * n.y * a, -n.y));
+}
+
+vec3 importance_sample_radial_depth(vec2 u, vec3 N, float power_exponent)
+{
+	float phi = 2.0 * M_PI * u.x;
+	float cos_theta = pow(1.0 - u.y, 1.0 / (power_exponent + 1.0));
+	float sin_theta = sqrt(max(0.0, 1.0 - (cos_theta * cos_theta)));
+
+	vec3 tangent;
+	vec3 bitangent;
+	build_orthonormal_basis(N, tangent, bitangent);
+
+	vec3 local = vec3(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
+	return normalize(tangent * local.x + bitangent * local.y + N * local.z);
+}
+
+vec4 compute_cube_moments(vec3 dir)
+{
+	vec4 sum_moments = vec4(0.0);
+	const uint sample_count = CUBE_MOMENT_BLUR_IMPORTANCE_SAMPLE_COUNT;
+	for (uint i = 0u; i < sample_count; ++i)
+	{
+		vec2 u = sampling_hammersley(i, sample_count);
+		vec3 sample_dir = importance_sample_radial_depth(u, dir, CUBE_MOMENT_BLUR_POWER_COSINE_EXPONENT);
+		sum_moments += texture(cubemap_depth_tex, sample_dir);
+	}
+	return sum_moments * (1.0 / float(sample_count));
+}
+
+void main()
+{
+	const ivec2 local = ivec2(gl_GlobalInvocationID.xy);
+	if (local.x >= atlas_entry_size || local.y >= atlas_entry_size)
+	{
+		return;
+	}
+
+	const vec2 uv = (vec2(local) + 0.5) / float(atlas_entry_size);
+	const vec3 dir = octahedral_decode(make_padded_atlas_uv(uv, float(atlas_entry_size)));
+	const ivec2 texel = ivec2(slot_origin_x, slot_origin_y) + local;
+
+	imageStore(out_moments, texel, compute_cube_moments(dir));
+	imageStore(out_cache_surface, texel, texture(cache_surface_cube, dir));
+	imageStore(out_cache_normal, texel, texture(cache_normal_cube, dir));
+	imageStore(out_cache_hit, texel, texture(cache_hit_cube, dir));
+}

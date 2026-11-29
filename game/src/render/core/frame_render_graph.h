@@ -260,10 +260,11 @@ struct FrameRenderGraph
 	void execute(
 		RenderPass& in_target,
 		const std::function<void(i32)>& in_callback,
-		i32 in_pass_count = -1)
+		i32 in_pass_count = -1,
+		const VkRect2D* in_render_area = nullptr)
 	{
 		apply();
-		in_target.execute(ctx, in_callback, in_pass_count);
+		in_target.execute(ctx, in_callback, in_pass_count, in_render_area);
 	}
 
 	void render(

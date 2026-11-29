@@ -95,15 +95,15 @@ struct RadialDepthPushConstants
 };
 static_assert(sizeof(RadialDepthPushConstants) == 96, "Must match radial_depth.frag fs_params layout");
 
-// Mirrors probe_cache_to_octahedral.frag's fs_params (used as push constants)
+// Mirrors probe_cache_to_octahedral.comp's push constants
 struct CubeToOctPushConstants
 {
-	i32 cubemap_render_size;
+	i32 slot_origin_x;
+	i32 slot_origin_y;
 	i32 atlas_entry_size;
-	i32 compute_irradiance;
-	i32 use_importance_sampling;
-	i32 output_moments;
+	i32 _pad;
 };
+static_assert(sizeof(CubeToOctPushConstants) == 16, "Cube-to-oct push constants mismatch");
 
 // Mirrors probe_radiance_projection.comp's push constants
 struct ProbeProjectionPushConstants
@@ -116,6 +116,7 @@ struct ProbeProjectionPushConstants
 	i32 radiance_entry_size;
 };
 
+// Mirrors probe_specular_prefilter.comp's push constants
 struct SpecularPrefilterPushConstants
 {
 	i32 atlas_entry_size;
@@ -124,17 +125,24 @@ struct SpecularPrefilterPushConstants
 	i32 probe_index;
 	i32 radiance_total_size;
 	i32 radiance_entry_size;
+	i32 slot_origin_x;
+	i32 slot_origin_y;
 };
-static_assert(sizeof(SpecularPrefilterPushConstants) == 24, "Specular prefilter push constants mismatch");
+static_assert(sizeof(SpecularPrefilterPushConstants) == 32, "Specular prefilter push constants mismatch");
 
-// Mirrors probe_irradiance_from_radiance.frag
+// Mirrors probe_irradiance_from_radiance.comp's push constants
 struct IrradianceRelightPushConstants
 {
 	i32 irradiance_entry_size;
 	i32 radiance_total_size;
 	i32 radiance_entry_size;
 	i32 compute_irradiance;
+	i32 first_row;
+	i32 row_count;
+	i32 irradiance_total_size;
+	i32 _pad;
 };
+static_assert(sizeof(IrradianceRelightPushConstants) == 32, "Irradiance relight push constants mismatch");
 
 // Mirrors probe_sky_relight.frag
 struct SkyRelightPushConstants
@@ -212,17 +220,11 @@ struct LightingCapture
 	VkDescriptorSet radial_slot_sets[MAX_FRAMES_IN_FLIGHT][RADIAL_SLOTS_PER_FRAME] = {};
 	i32 radial_slot_cursor = 0;
 
-	// Cube -> octahedral moments + cache (static inputs: the capture cubemaps never resize)
-	DescriptorSetSchema cube_to_oct_descriptors;
-	EffectPipelineLayout cube_to_oct_pipeline_layout;
-	FullscreenPipeline moments_oct_pipeline;
-	VkDescriptorSet cube_to_oct_set = VK_NULL_HANDLE;
+	// Cube -> octahedral moments + cache compute (writes moments_oct_pass directly via imageStore)
+	TypedComputeEffect<CubeToOctPushConstants> moments_oct_effect;
 
-	// Relight R3: irradiance from radiance (writes cube_to_oct_pass)
-	DescriptorSetSchema irradiance_relight_descriptors;
-	EffectPipelineLayout irradiance_relight_pipeline_layout;
-	FullscreenPipeline irradiance_relight_pipeline;
-	VkDescriptorSet irradiance_relight_sets[MAX_FRAMES_IN_FLIGHT] = {};
+	// Relight R3: irradiance from radiance compute (writes cube_to_oct_pass directly via imageStore)
+	TypedComputeEffect<IrradianceRelightPushConstants> irradiance_relight_effect;
 
 	// Probe radiance projection compute (per-frame sets: sh9/sg9 buffers
 	// change on layout rebuilds)
@@ -239,10 +241,7 @@ struct LightingCapture
 	VkSampler specular_sampler = VK_NULL_HANDLE;
 	VkSampler nearest_sampler = VK_NULL_HANDLE;	// geometry cache: never blend hit distances
 	DescriptorSetSchema capture_pack_descriptors;	// radial/pack pass: face position, color, normal, rme
-	DescriptorSetSchema specular_prefilter_descriptors;
-	EffectPipelineLayout specular_prefilter_pipeline_layout;
-	FullscreenPipeline specular_prefilter_pipeline;
-	VkDescriptorSet specular_prefilter_sets[MAX_FRAMES_IN_FLIGHT] = {};	// radiance atlas, written per relight frame
+	TypedComputeEffect<SpecularPrefilterPushConstants> specular_prefilter_effect;
 	EffectPipelineLayout brdf_lut_pipeline_layout;
 	FullscreenPipeline brdf_lut_pipeline;
 
@@ -421,16 +420,23 @@ struct LightingCapture
 		radiance_format = ctx->capabilities.scene_color_format;
 		// cube_to_oct_pass / moments_oct_pass: created by resize_octahedral_atlases.
 
-		// ---- Set layouts ----
+		// ---- Set layouts & compute effects ----
 		{
 			const DescriptorBindingSpec bindings[] = {
-				{ .binding = 2, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER },
-				{ .binding = 3, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER },
-				{ .binding = 4, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER },
-				{ .binding = 5, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER },
+				{ .binding = 0, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 1, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 2, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 3, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 4, .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 5, .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 6, .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 7, .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
 			};
-			cube_to_oct_descriptors.init(ctx, bindings, 4,
-				EDescriptorSetAllocation::Transient);
+			moments_oct_effect.init(ctx, {
+				.shader_path = "bin/shaders/probe_cache_to_octahedral.comp.spv",
+				.bindings = bindings,
+				.binding_count = 8,
+			});
 		}
 		{
 			const DescriptorBindingSpec bindings[] = {
@@ -448,11 +454,15 @@ struct LightingCapture
 			});
 		}
 		{
-			const DescriptorBindingSpec binding = {
-				.binding = 0, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			const DescriptorBindingSpec bindings[] = {
+				{ .binding = 0, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 1, .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
 			};
-			specular_prefilter_descriptors.init(ctx, &binding, 1,
-				EDescriptorSetAllocation::Transient);
+			specular_prefilter_effect.init(ctx, {
+				.shader_path = "bin/shaders/probe_specular_prefilter.comp.spv",
+				.bindings = bindings,
+				.binding_count = 2,
+			});
 		}
 
 		{
@@ -472,10 +482,15 @@ struct LightingCapture
 			sky_relight_descriptors.init(ctx, bindings, 2, EDescriptorSetAllocation::Transient);
 		}
 		{
-			const DescriptorBindingSpec binding = {
-				.binding = 0, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,	// radiance
+			const DescriptorBindingSpec bindings[] = {
+				{ .binding = 0, .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
+				{ .binding = 1, .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = VK_SHADER_STAGE_COMPUTE_BIT },
 			};
-			irradiance_relight_descriptors.init(ctx, &binding, 1, EDescriptorSetAllocation::Transient);
+			irradiance_relight_effect.init(ctx, {
+				.shader_path = "bin/shaders/probe_irradiance_from_radiance.comp.spv",
+				.bindings = bindings,
+				.binding_count = 2,
+			});
 		}
 
 		// ---- Pool + sets ----
@@ -529,20 +544,6 @@ struct LightingCapture
 			// and probe buffer change with the layout), so one per frame in flight.
 			allocate_info.pSetLayouts = &sky_relight_descriptors.layout;
 			VK_CHECK(vkAllocateDescriptorSets(ctx->device, &allocate_info, &sky_relight_sets[frame_idx]));
-			allocate_info.pSetLayouts = &irradiance_relight_descriptors.layout;
-			VK_CHECK(vkAllocateDescriptorSets(ctx->device, &allocate_info, &irradiance_relight_sets[frame_idx]));
-			allocate_info.pSetLayouts = &specular_prefilter_descriptors.layout;
-			VK_CHECK(vkAllocateDescriptorSets(ctx->device, &allocate_info, &specular_prefilter_sets[frame_idx]));
-		}
-
-		{
-			VkDescriptorSetAllocateInfo allocate_info = {
-				.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-				.descriptorPool = pool,
-				.descriptorSetCount = 1,
-				.pSetLayouts = &cube_to_oct_descriptors.layout,
-			};
-			VK_CHECK(vkAllocateDescriptorSets(ctx->device, &allocate_info, &cube_to_oct_set));
 		}
 
 		// ---- Pipeline layouts ----
@@ -568,15 +569,8 @@ struct LightingCapture
 			sky_relight_pipeline_layout.init(ctx, sky_relight_layouts, 2,
 				sizeof(SkyRelightPushConstants), VK_SHADER_STAGE_FRAGMENT_BIT);
 		}
-		irradiance_relight_pipeline_layout.init(ctx, &irradiance_relight_descriptors.layout, 1,
-			sizeof(IrradianceRelightPushConstants), VK_SHADER_STAGE_FRAGMENT_BIT);
 		radial_depth_pipeline_layout.init(ctx, &capture_pack_descriptors.layout, 1,
 			sizeof(RadialDepthPushConstants), VK_SHADER_STAGE_FRAGMENT_BIT);
-		cube_to_oct_pipeline_layout.init(ctx, &cube_to_oct_descriptors.layout, 1,
-			sizeof(CubeToOctPushConstants), VK_SHADER_STAGE_FRAGMENT_BIT);
-		specular_prefilter_pipeline_layout.init(ctx,
-			&specular_prefilter_descriptors.layout, 1,
-			sizeof(SpecularPrefilterPushConstants), VK_SHADER_STAGE_FRAGMENT_BIT);
 		brdf_lut_pipeline_layout.init(ctx, nullptr, 0, 0, 0);
 
 		// ---- Pipelines ----
@@ -614,37 +608,12 @@ struct LightingCapture
 			});
 		}
 		{
-			VkFormat irradiance_formats[1] = { irradiance_format };
-			irradiance_relight_pipeline.init(ctx, {
-				.vertex_shader_path = "bin/shaders/cubemap_to_octahedral.vert.spv",
-				.fragment_shader_path = "bin/shaders/probe_irradiance_from_radiance.frag.spv",
-				.pipeline_layout = irradiance_relight_pipeline_layout.layout,
-				.color_formats = irradiance_formats,
-				.color_format_count = 1,
-			});
-			VkFormat moments_formats[4] = { color_format, GI_CACHE_SURFACE_FORMAT, GI_CACHE_NORMAL_FORMAT, GI_CACHE_HIT_FORMAT };
-			moments_oct_pipeline.init(ctx, {
-				.vertex_shader_path = "bin/shaders/cubemap_to_octahedral.vert.spv",
-				.fragment_shader_path = "bin/shaders/probe_cache_to_octahedral.frag.spv",
-				.pipeline_layout = cube_to_oct_pipeline_layout.layout,
-				.color_formats = moments_formats,
-				.color_format_count = 4,
-			});
-		}
-		{
-			VkFormat prefilter_formats[1] = { ctx->capabilities.scene_color_format };
-			specular_prefilter_pipeline.init(ctx, {
-				.vertex_shader_path = "bin/shaders/cubemap_to_octahedral.vert.spv",
-				.fragment_shader_path = "bin/shaders/probe_specular_prefilter.frag.spv",
-				.pipeline_layout = specular_prefilter_pipeline_layout.layout,
-				.color_formats = prefilter_formats,
-				.color_format_count = 1,
-			});
+			VkFormat brdf_formats[1] = { ctx->capabilities.scene_color_format };
 			brdf_lut_pipeline.init(ctx, {
 				.vertex_shader_path = "bin/shaders/cubemap_to_octahedral.vert.spv",
 				.fragment_shader_path = "bin/shaders/brdf_integration.frag.spv",
 				.pipeline_layout = brdf_lut_pipeline_layout.layout,
-				.color_formats = prefilter_formats,
+				.color_formats = brdf_formats,
 				.color_format_count = 1,
 			});
 		}
@@ -725,18 +694,6 @@ struct LightingCapture
 			gpu_image_transition(command_buffer, brdf_lut, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		});
 
-		// cube_to_oct inputs: the capture cubemaps never resize
-		{
-			DescriptorWriter writer = cube_to_oct_descriptors.writer(
-				ctx, cube_to_oct_set, true);
-			writer.sampled(2, frame_data.linear_sampler,
-					radial_depth_pass.get_color_output(0).view)
-				.sampled(3, nearest_sampler, radial_depth_pass.get_color_output(1).view)
-				.sampled(4, nearest_sampler, radial_depth_pass.get_color_output(2).view)
-				.sampled(5, nearest_sampler, radial_depth_pass.get_color_output(3).view);
-			writer.commit();
-		}
-
 		GIShadowMap::init();
 		is_initialized = true;
 		resize_octahedral_atlases(ctx, 1);
@@ -769,7 +726,7 @@ struct LightingCapture
 		cube_to_oct_pass.init((RenderPassDesc) {
 			.num_outputs = 1,
 			.outputs = {
-				{ .format = irradiance_format, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE },
+				{ .format = irradiance_format, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE, .extra_usage = VK_IMAGE_USAGE_STORAGE_BIT },
 			},
 			.extent = render_target_extent_fixed(irradiance_atlas_total_size, irradiance_atlas_total_size),
 			.type = ERenderPassType::Single,
@@ -787,10 +744,10 @@ struct LightingCapture
 		moments_oct_pass.init((RenderPassDesc) {
 			.num_outputs = 4,
 			.outputs = {
-				{ .format = color_format, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE },
-				{ .format = GI_CACHE_SURFACE_FORMAT, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE },
-				{ .format = GI_CACHE_NORMAL_FORMAT, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE },
-				{ .format = GI_CACHE_HIT_FORMAT, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE },
+				{ .format = color_format, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE, .extra_usage = VK_IMAGE_USAGE_STORAGE_BIT },
+				{ .format = GI_CACHE_SURFACE_FORMAT, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE, .extra_usage = VK_IMAGE_USAGE_STORAGE_BIT },
+				{ .format = GI_CACHE_NORMAL_FORMAT, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE, .extra_usage = VK_IMAGE_USAGE_STORAGE_BIT },
+				{ .format = GI_CACHE_HIT_FORMAT, .load_op = VK_ATTACHMENT_LOAD_OP_LOAD, .store_op = VK_ATTACHMENT_STORE_OP_STORE, .extra_usage = VK_IMAGE_USAGE_STORAGE_BIT },
 			},
 			.extent = render_target_extent_fixed(moments_atlas_total_size, moments_atlas_total_size),
 			.type = ERenderPassType::Single,
@@ -847,6 +804,7 @@ struct LightingCapture
 				.format = ctx->capabilities.scene_color_format,
 				.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
 					| VK_IMAGE_USAGE_SAMPLED_BIT
+					| VK_IMAGE_USAGE_STORAGE_BIT
 					| VK_IMAGE_USAGE_TRANSFER_SRC_BIT	// GI bake readback
 					| VK_IMAGE_USAGE_TRANSFER_DST_BIT,
 				.aspect = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -885,9 +843,8 @@ struct LightingCapture
 		}
 	}
 
-	// R4: GGX-prefilters the listed probes' radiance into their specular slots.
-	// One render pass per mip with every probe drawn inside it, instead of one
-	// per probe per mip.
+	// R4: GGX-prefilters the listed probes' radiance into their specular slots
+	// via compute imageStore (no full-atlas LOAD_OP_LOAD / STORE_OP_STORE).
 	void render_specular_prefilter_batch(FrameRenderGraph& graph, VulkanContext* ctx,
 		const i32* in_probes, const i32* in_slots, const i32 in_count)
 	{
@@ -896,59 +853,44 @@ struct LightingCapture
 		{
 			return;
 		}
-		VkCommandBuffer command_buffer = vulkan_current_command_buffer(ctx);
-		VkDescriptorSet set = specular_prefilter_sets[ctx->frame_index];
-		DescriptorWriter writer = specular_prefilter_descriptors.writer(ctx, set, true);
-		writer.sampled(0, frame_data.linear_sampler, radiance_pass.get_color_output(0).view);
-		writer.commit();
 
 		for (i32 mip = 0; mip < desc.specular_mip_count; ++mip)
 		{
 			const i32 mip_total_size = specular_atlas_total_size >> mip;
 			const i32 mip_entry_size = desc.specular_entry_size >> mip;
-			graph.sampled(frame_graph_color(radiance_pass));
-			FrameGraphColorAttachment attachment = {
-				.image = frame_graph_mip(specular_atlas, (u32)mip),
-				.load_op = VK_ATTACHMENT_LOAD_OP_LOAD,
-			};
-			graph.render(&attachment, 1, [&]() {
-				specular_prefilter_pipeline.bind(ctx);
-				vkCmdBindDescriptorSets(
-					command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-					specular_prefilter_pipeline_layout.layout,
-					0, 1, &set, 0, nullptr);
+			const u32 groups = (u32) ((mip_entry_size + 7) / 8);
+			const VkImageView mip_view = mip < (i32) specular_atlas.mip_views.length()
+				? specular_atlas.mip_views[mip]
+				: specular_atlas.view;
+
+			DescriptorWriter writer = specular_prefilter_effect.writer(ctx);
+			writer.sampled(0, frame_data.linear_sampler, radiance_pass.get_color_output(0).view)
+				.storage_image(1, mip_view)
+				.commit();
+
+			graph.sampled(frame_graph_color(radiance_pass), VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+			graph.storage_write(frame_graph_mip(specular_atlas, (u32) mip), VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, false);
+			graph.compute([&]() {
+				specular_prefilter_effect.bind(ctx, writer.set);
 				for (i32 i = 0; i < in_count; ++i)
 				{
 					assert(in_slots[i] >= 0 && in_slots[i] < specular_atlas_capacity);
 					const AtlasViewport atlas_viewport = get_atlas_viewport(
 						mip_total_size, mip_entry_size, in_slots[i]);
-					VkViewport viewport = {
-						.x = (f32)atlas_viewport.x,
-						.y = (f32)(atlas_viewport.y + atlas_viewport.h),
-						.width = (f32)atlas_viewport.w,
-						.height = -(f32)atlas_viewport.h,
-						.minDepth = 0.0f,
-						.maxDepth = 1.0f,
-					};
-					VkRect2D scissor = {
-						.offset = {atlas_viewport.x, atlas_viewport.y},
-						.extent = {(u32)atlas_viewport.w, (u32)atlas_viewport.h},
-					};
-					vkCmdSetViewport(command_buffer, 0, 1, &viewport);
-					vkCmdSetScissor(command_buffer, 0, 1, &scissor);
 					const SpecularPrefilterPushConstants push_constants = {
 						.atlas_entry_size = mip_entry_size,
-						.roughness = (f32)mip / (f32)(desc.specular_mip_count - 1),
+						.roughness = (f32) mip / (f32) (desc.specular_mip_count - 1),
 						.sample_count = mip == 0 ? 1 : 256,
 						.probe_index = in_probes[i],
 						.radiance_total_size = moments_atlas_total_size,
 						.radiance_entry_size = desc.moments_entry_size,
+						.slot_origin_x = atlas_viewport.x,
+						.slot_origin_y = atlas_viewport.y,
 					};
-					specular_prefilter_pipeline_layout.push(ctx, push_constants);
-					vulkan_cmd_draw(ctx, 3, 1, 0, 0);
+					specular_prefilter_effect.dispatch(ctx, push_constants, groups, groups, 1);
 				}
 			});
-			graph.sampled(frame_graph_mip(specular_atlas, (u32)mip));
+			graph.sampled(frame_graph_mip(specular_atlas, (u32) mip));
 		}
 	}
 
@@ -1038,7 +980,11 @@ struct LightingCapture
 				.atlas = { moments_atlas_total_size, desc.moments_entry_size, 0, 0 },
 			};
 
-			// ---- R1 + R2: radiance band ----
+			// ---- R1 + R2: radiance band (tight renderArea to the active band rows) ----
+			const VkRect2D band_area = {
+				.offset = { 0, in_band.first_row * desc.moments_entry_size },
+				.extent = { (u32) moments_atlas_total_size, (u32) (in_band.row_count * desc.moments_entry_size) },
+			};
 			graph.execute(radiance_pass, [&](i32)
 			{
 				set_band_viewport(command_buffer, moments_atlas_total_size, desc.moments_entry_size,
@@ -1058,28 +1004,30 @@ struct LightingCapture
 				vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 					::lighting_pass.pipeline_layout, 0, 1, &lighting_slot_sets[frame_index][slot], 0, nullptr);
 				vulkan_cmd_draw(ctx, 3, 1, 0, 0);
-			});
-			graph.make_sampled(radiance_pass);
+			}, -1, &band_area);
 
-			// ---- R3: irradiance band ----
-			DescriptorWriter irradiance_writer = irradiance_relight_descriptors.writer(
-				ctx, irradiance_relight_sets[frame_index], true);
-			irradiance_writer.sampled(0, nearest_sampler, radiance_pass.get_color_output(0).view).commit();
-			graph.execute(cube_to_oct_pass, [&](i32)
-			{
-				set_band_viewport(command_buffer, irradiance_atlas_total_size, desc.irradiance_entry_size,
-					in_band.first_row, in_band.row_count);
-				irradiance_relight_pipeline.bind(ctx);
-				vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-					irradiance_relight_pipeline_layout.layout, 0, 1, &irradiance_relight_sets[frame_index], 0, nullptr);
-				const IrradianceRelightPushConstants irradiance_push = {
-					.irradiance_entry_size = desc.irradiance_entry_size,
-					.radiance_total_size = moments_atlas_total_size,
-					.radiance_entry_size = desc.moments_entry_size,
-					.compute_irradiance = in_state.gi.compute_irradiance ? 1 : 0,
-				};
-				irradiance_relight_pipeline_layout.push(ctx, irradiance_push);
-				vulkan_cmd_draw(ctx, 3, 1, 0, 0);
+			// ---- R3: irradiance band via compute imageStore ----
+			DescriptorWriter irradiance_writer = irradiance_relight_effect.writer(ctx);
+			irradiance_writer.sampled(0, nearest_sampler, radiance_pass.get_color_output(0).view)
+				.storage_image(1, cube_to_oct_pass.get_color_output(0).view)
+				.commit();
+			const IrradianceRelightPushConstants irradiance_push = {
+				.irradiance_entry_size = desc.irradiance_entry_size,
+				.radiance_total_size = moments_atlas_total_size,
+				.radiance_entry_size = desc.moments_entry_size,
+				.compute_irradiance = in_state.gi.compute_irradiance ? 1 : 0,
+				.first_row = in_band.first_row,
+				.row_count = in_band.row_count,
+				.irradiance_total_size = irradiance_atlas_total_size,
+				._pad = 0,
+			};
+			const u32 irr_groups_x = (u32) ((irradiance_atlas_total_size + 7) / 8);
+			const u32 irr_groups_y = (u32) ((in_band.row_count * desc.irradiance_entry_size + 7) / 8);
+			graph.sampled(frame_graph_color(radiance_pass), VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+			graph.storage_write(frame_graph_color(cube_to_oct_pass), VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, false);
+			graph.compute([&]() {
+				irradiance_relight_effect.bind_and_dispatch(
+					ctx, irradiance_writer.set, irradiance_push, irr_groups_x, irr_groups_y, 1);
 			});
 			graph.make_sampled(cube_to_oct_pass);
 		}
@@ -1272,54 +1220,38 @@ struct LightingCapture
 		});
 		graph.make_sampled(radial_depth_pass);
 
-		// ---- Octahedral atlas entries (irradiance, then moments) ----
-		const auto draw_octahedral_entry = [&](RenderPass& in_pass, FullscreenPipeline& in_pipeline,
-			const i32 in_total_size, const i32 in_entry_size, const bool in_moments)
+		// ---- Octahedral moments + geometry cache slot via compute imageStore ----
 		{
-			graph.execute(in_pass, [&](i32)
+			const AtlasViewport atlas_viewport = get_atlas_viewport(
+				moments_atlas_total_size, desc.moments_entry_size, in_atlas_idx);
+			DescriptorWriter writer = moments_oct_effect.writer(ctx);
+			writer.sampled(0, frame_data.linear_sampler, radial_depth_pass.get_color_output(0).view)
+				.sampled(1, nearest_sampler, radial_depth_pass.get_color_output(1).view)
+				.sampled(2, nearest_sampler, radial_depth_pass.get_color_output(2).view)
+				.sampled(3, nearest_sampler, radial_depth_pass.get_color_output(3).view)
+				.storage_image(4, moments_oct_pass.get_color_output(0).view)
+				.storage_image(5, moments_oct_pass.get_color_output(1).view)
+				.storage_image(6, moments_oct_pass.get_color_output(2).view)
+				.storage_image(7, moments_oct_pass.get_color_output(3).view)
+				.commit();
+
+			for (i32 output_idx = 0; output_idx < 4; ++output_idx)
 			{
-				const AtlasViewport atlas_viewport = get_atlas_viewport(in_total_size, in_entry_size, in_atlas_idx);
-
-				// Slot viewport, keeping the framework's negative-height Y flip
-				VkViewport slot_viewport = {
-					.x = (f32) atlas_viewport.x,
-					.y = (f32) (atlas_viewport.y + atlas_viewport.h),
-					.width = (f32) atlas_viewport.w,
-					.height = -(f32) atlas_viewport.h,
-					.minDepth = 0.0f,
-					.maxDepth = 1.0f,
-				};
-				vkCmdSetViewport(command_buffer, 0, 1, &slot_viewport);
-				VkRect2D slot_scissor = {
-					.offset = { atlas_viewport.x, atlas_viewport.y },
-					.extent = { (u32) atlas_viewport.w, (u32) atlas_viewport.h },
-				};
-				vkCmdSetScissor(command_buffer, 0, 1, &slot_scissor);
-
-				CubeToOctPushConstants push_constants = {
-					.cubemap_render_size = desc.cubemap_render_size,
-					.atlas_entry_size = in_entry_size,
-					.compute_irradiance = in_state.gi.compute_irradiance ? 1 : 0,
-					.use_importance_sampling = 1,
-					.output_moments = in_moments ? 1 : 0,
-				};
-
-				in_pipeline.bind(ctx);
-				vkCmdBindDescriptorSets(
-					command_buffer,
-					VK_PIPELINE_BIND_POINT_GRAPHICS,
-					cube_to_oct_pipeline_layout.layout,
-					0, 1, &cube_to_oct_set,
-					0, nullptr
-				);
-				cube_to_oct_pipeline_layout.push(ctx, push_constants);
-				vulkan_cmd_draw(ctx, 3, 1, 0, 0);
+				graph.sampled(frame_graph_color(radial_depth_pass, output_idx), VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+				graph.storage_write(frame_graph_color(moments_oct_pass, output_idx), VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, false);
+			}
+			const CubeToOctPushConstants push_constants = {
+				.slot_origin_x = atlas_viewport.x,
+				.slot_origin_y = atlas_viewport.y,
+				.atlas_entry_size = desc.moments_entry_size,
+				._pad = 0,
+			};
+			const u32 groups = (u32) ((desc.moments_entry_size + 7) / 8);
+			graph.compute([&]() {
+				moments_oct_effect.bind_and_dispatch(ctx, writer.set, push_constants, groups, groups, 1);
 			});
-			graph.make_sampled(in_pass);
-		};
-		draw_octahedral_entry(moments_oct_pass, moments_oct_pipeline,
-			moments_atlas_total_size, desc.moments_entry_size, true);
-
+			graph.make_sampled(moments_oct_pass);
+		}
 	}
 
 	void cleanup(VulkanContext* ctx)
@@ -1330,26 +1262,20 @@ struct LightingCapture
 		}
 
 		brdf_lut_pipeline.shutdown(ctx);
-		specular_prefilter_pipeline.shutdown(ctx);
+		specular_prefilter_effect.shutdown(ctx);
 		projection_effect.shutdown(ctx);
-		irradiance_relight_pipeline.shutdown(ctx);
-		irradiance_relight_pipeline_layout.shutdown(ctx);
-		irradiance_relight_descriptors.shutdown(ctx);
+		irradiance_relight_effect.shutdown(ctx);
 		sky_relight_descriptors.shutdown(ctx);
-		moments_oct_pipeline.shutdown(ctx);
+		moments_oct_effect.shutdown(ctx);
 		radial_depth_pipeline.shutdown(ctx);
 		capture_lighting_pipeline.shutdown(ctx);
 		sky_relight_pipeline.shutdown(ctx);
 		vkDestroyPipeline(ctx->device, capture_geometry_skinned_pipeline, nullptr);
 		vkDestroyPipeline(ctx->device, capture_geometry_pipeline, nullptr);
 		brdf_lut_pipeline_layout.shutdown(ctx);
-		specular_prefilter_pipeline_layout.shutdown(ctx);
-		cube_to_oct_pipeline_layout.shutdown(ctx);
 		radial_depth_pipeline_layout.shutdown(ctx);
 		sky_relight_pipeline_layout.shutdown(ctx);
 		vkDestroyPipelineLayout(ctx->device, capture_geometry_pipeline_layout, nullptr);
-		specular_prefilter_descriptors.shutdown(ctx);
-		cube_to_oct_descriptors.shutdown(ctx);
 		vkDestroyDescriptorPool(ctx->device, pool, nullptr);
 
 		for (u32 frame_idx = 0; frame_idx < MAX_FRAMES_IN_FLIGHT; ++frame_idx)

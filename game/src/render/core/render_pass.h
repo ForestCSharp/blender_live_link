@@ -70,6 +70,7 @@ struct RenderPassOutputDesc
 	VkAttachmentLoadOp load_op = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 	VkAttachmentStoreOp store_op = VK_ATTACHMENT_STORE_OP_STORE;
 	VkClearValue clear_value = {};
+	VkImageUsageFlags extra_usage = 0;
 };
 
 enum class ERenderTargetExtent
@@ -251,7 +252,8 @@ struct RenderPass
 					.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
 						   | VK_IMAGE_USAGE_SAMPLED_BIT
 						   | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-						   | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+						   | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+						   | desc.outputs[output_idx].extra_usage,
 					.aspect = VK_IMAGE_ASPECT_COLOR_BIT,
 					.array_layers = array_layers,
 					.cubemap = is_cubemap,
@@ -341,7 +343,8 @@ struct RenderPass
 	void execute(
 		VulkanContext* ctx,
 		const std::function<void(i32)>& in_callback,
-		i32 in_pass_count = -1)
+		i32 in_pass_count = -1,
+		const VkRect2D* in_render_area = nullptr)
 	{
 		VkCommandBuffer command_buffer = vulkan_current_command_buffer(ctx);
 
@@ -461,7 +464,7 @@ struct RenderPass
 
 			VkRenderingInfo rendering_info = {
 				.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-				.renderArea = {
+				.renderArea = in_render_area ? *in_render_area : (VkRect2D) {
 					.offset = { 0, 0 },
 					.extent = render_extent,
 				},
