@@ -834,20 +834,24 @@ namespace SdfGi
 
 		record_sky(graph, ctx, in_state, in_camera.location, sun_to_light, sun_irradiance, has_sun);
 
-		// Relight one built level per frame (round-robin).
-		i32 light_level = -1;
-		for (i32 offset = 0; offset < LEVEL_COUNT; ++offset)
+		// Relight a freshly rebuilt level immediately so it is never black for 1-3 frames;
+		// otherwise relight one built level per frame (round-robin).
+		i32 light_level = rebuild_level_index;
+		if (light_level < 0)
 		{
-			const i32 level = (pass.lighting_cursor + offset) % LEVEL_COUNT;
-			if (pass.levels[level].built)
+			for (i32 offset = 0; offset < LEVEL_COUNT; ++offset)
 			{
-				light_level = level;
-				break;
+				const i32 level = (pass.lighting_cursor + offset) % LEVEL_COUNT;
+				if (pass.levels[level].built)
+				{
+					light_level = level;
+					pass.lighting_cursor = (light_level + 1) % LEVEL_COUNT;
+					break;
+				}
 			}
 		}
 		if (light_level >= 0)
 		{
-			pass.lighting_cursor = (light_level + 1) % LEVEL_COUNT;
 			const LevelPush push = { { light_level, 0, 0, 0 } };
 			const u32 buffer_index = in_state.lighting.buffer_index;
 			const VkBuffer point_buffer = in_state.lighting.point_buffers[buffer_index].get_gpu_buffer();
@@ -1014,7 +1018,7 @@ namespace SdfGi
 			.storage_image(5, pass.irradiance.view)
 			.storage_image(6, pass.specular.view)
 			.storage_image(7, pass.filtered.view)
-			.sampled(8, pass.linear_sampler, pass.diffuse_history[previous].view)
+			.sampled(8, pass.nearest_sampler, pass.diffuse_history[previous].view)
 			.storage_image(9, pass.diffuse_history[current].view).commit();
 		graph.storage_read(frame_graph_buffer(sh_buffer));
 		graph.sampled(frame_graph_image(pass.diffuse_history[previous]), VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
@@ -1058,7 +1062,7 @@ namespace SdfGi
 				.sampled(1, pass.nearest_sampler, in_gbuffer_normal.view())
 				.sampled(2, pass.nearest_sampler, in_gbuffer_rme.view())
 				.storage_image(3, pass.reflection_trace.view)
-				.sampled(4, pass.linear_sampler, history_previous.view)
+				.sampled(4, pass.nearest_sampler, history_previous.view)
 				.storage_image(5, history_current.view)
 				.storage_image(6, pass.specular.view)
 				.storage_image(7, pass.irradiance.view).commit();
@@ -1087,6 +1091,14 @@ namespace SdfGi
 		pass.frame_counter += 1;
 		vulkan_end_debug_label(ctx);
 		gpu_timestamps_end_scope(ctx, timing_slot);
+	}
+
+	// Clear temporal history flags when SDF GI is disabled or switched away from.
+	inline void invalidate_history()
+	{
+		pass.history_valid = false;
+		pass.diffuse_history_valid = false;
+		pass.reflection_history_valid = false;
 	}
 
 	// Automation: every level built and nothing rebuilt for a while.

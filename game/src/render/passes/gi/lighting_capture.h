@@ -981,105 +981,108 @@ struct LightingCapture
 		VkCommandBuffer command_buffer = vulkan_current_command_buffer(ctx);
 		const u32 frame_index = ctx->frame_index;
 
-		// ---- R2 inputs: layout C, with the geometry cache in the G-buffer slots ----
-		assert(lighting_slot_cursor < LIGHTING_SLOTS_PER_FRAME);
-		const i32 slot = lighting_slot_cursor++;
-		lighting_slot_ubos[frame_index][slot].update_gpu_buffer(&in_band.fs_params, sizeof(LightingFsParams));
-		// lighting.frag's G-buffer bindings: color = cache surface, position =
-		// cache hit, normal = cache normal (rme unused in relight mode).
-		const GpuImage cache_as_gbuffer[4] = {
-			moments_oct_pass.get_color_output(1),
-			moments_oct_pass.get_color_output(3),
-			moments_oct_pass.get_color_output(2),
-			moments_oct_pass.get_color_output(1),
-		};
-		lighting_pass_write_set(ctx,
-			lighting_slot_sets[frame_index][slot],
-			lighting_slot_ubos[frame_index][slot].get_gpu_buffer(),
-			cache_as_gbuffer,
-			GIShadowMap::valid ? GIShadowMap::pass.get_color_output(0).view : default_array_image.view,
-			default_image.view,
-			in_state.lighting.point_buffers[in_state.lighting.buffer_index].get_gpu_buffer(),
-			in_state.lighting.spot_buffers[in_state.lighting.buffer_index].get_gpu_buffer(),
-			in_state.lighting.sun_buffers[in_state.lighting.buffer_index].get_gpu_buffer(),
-			in_band.probes_buffer,
-			in_band.cells_buffer,
-			cube_to_oct_pass.get_color_output(0).view,
-			moments_oct_pass.get_color_output(0).view,
-			in_band.sh9_buffer,
-			in_band.sg9_buffer,
-			in_band.octree_buffer,
-			specular_sampler,
-			specular_atlas.view,
-			brdf_lut.view,
-			bruneton_atmosphere_pass.parameter_buffers[frame_index].get_gpu_buffer(),
-			bruneton_atmosphere_pass.has_precomputed
-				? bruneton_atmosphere_pass.transmittance_pass.get_color_output(0).view
-				: default_image.view,
-			default_image.view,
-			default_image.view,		// SDF GI: unused while relighting probes
-			default_image.view);
-
-		// ---- R1 inputs ----
-		DescriptorWriter sky_writer = sky_relight_descriptors.writer(ctx, sky_relight_sets[frame_index], true);
-		sky_writer.sampled(0, nearest_sampler, moments_oct_pass.get_color_output(3).view)
-			.buffer(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, in_band.probes_buffer)
-			.commit();
-		const bool sky_enabled = in_state.gi.render_sky_to_probes
-			&& sky_pass.has_active_atmosphere
-			&& bruneton_atmosphere_pass.has_precomputed;
-		const SkyRelightPushConstants sky_push = {
-			.sun_direction = HMM_V4V(sky_pass.active_sun_direction, 0.0f),
-			.light_color_and_sky_intensity = HMM_V4V(sky_pass.active_sun_color,
-				sky_enabled ? sky_pass.active_parameters.sky_intensity : 0.0f),
-			.planet_center_z = HMM_V4(sky_pass.active_parameters.planet_center_z_m, 0.0f, 0.0f, 0.0f),
-			.atlas = { moments_atlas_total_size, desc.moments_entry_size, 0, 0 },
-		};
-
-		// ---- R1 + R2: radiance band ----
-		graph.execute(radiance_pass, [&](i32)
+		if (in_band.row_count > 0)
 		{
-			set_band_viewport(command_buffer, moments_atlas_total_size, desc.moments_entry_size,
-				in_band.first_row, in_band.row_count);
-			// Sky texels get sky radiance (or 0 when there is no sky: intensity 0).
-			sky_relight_pipeline.bind(ctx);
-			const VkDescriptorSet sky_sets[2] = {
-				bruneton_atmosphere_pass.descriptors.persistent_sets.sets[frame_index],
-				sky_relight_sets[frame_index],
+			// ---- R2 inputs: layout C, with the geometry cache in the G-buffer slots ----
+			assert(lighting_slot_cursor < LIGHTING_SLOTS_PER_FRAME);
+			const i32 slot = lighting_slot_cursor++;
+			lighting_slot_ubos[frame_index][slot].update_gpu_buffer(&in_band.fs_params, sizeof(LightingFsParams));
+			// lighting.frag's G-buffer bindings: color = cache surface, position =
+			// cache hit, normal = cache normal (rme unused in relight mode).
+			const GpuImage cache_as_gbuffer[4] = {
+				moments_oct_pass.get_color_output(1),
+				moments_oct_pass.get_color_output(3),
+				moments_oct_pass.get_color_output(2),
+				moments_oct_pass.get_color_output(1),
 			};
-			vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-				sky_relight_pipeline_layout.layout, 0, 2, sky_sets, 0, nullptr);
-			sky_relight_pipeline_layout.push(ctx, sky_push);
-			vulkan_cmd_draw(ctx, 3, 1, 0, 0);
+			lighting_pass_write_set(ctx,
+				lighting_slot_sets[frame_index][slot],
+				lighting_slot_ubos[frame_index][slot].get_gpu_buffer(),
+				cache_as_gbuffer,
+				GIShadowMap::valid ? GIShadowMap::pass.get_color_output(0).view : default_array_image.view,
+				default_image.view,
+				in_state.lighting.point_buffers[in_state.lighting.buffer_index].get_gpu_buffer(),
+				in_state.lighting.spot_buffers[in_state.lighting.buffer_index].get_gpu_buffer(),
+				in_state.lighting.sun_buffers[in_state.lighting.buffer_index].get_gpu_buffer(),
+				in_band.probes_buffer,
+				in_band.cells_buffer,
+				cube_to_oct_pass.get_color_output(0).view,
+				moments_oct_pass.get_color_output(0).view,
+				in_band.sh9_buffer,
+				in_band.sg9_buffer,
+				in_band.octree_buffer,
+				specular_sampler,
+				specular_atlas.view,
+				brdf_lut.view,
+				bruneton_atmosphere_pass.parameter_buffers[frame_index].get_gpu_buffer(),
+				bruneton_atmosphere_pass.has_precomputed
+					? bruneton_atmosphere_pass.transmittance_pass.get_color_output(0).view
+					: default_image.view,
+				default_image.view,
+				default_image.view,		// SDF GI: unused while relighting probes
+				default_image.view);
 
-			capture_lighting_pipeline.bind(ctx);
-			vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-				::lighting_pass.pipeline_layout, 0, 1, &lighting_slot_sets[frame_index][slot], 0, nullptr);
-			vulkan_cmd_draw(ctx, 3, 1, 0, 0);
-		});
-		graph.make_sampled(radiance_pass);
-
-		// ---- R3: irradiance band ----
-		DescriptorWriter irradiance_writer = irradiance_relight_descriptors.writer(
-			ctx, irradiance_relight_sets[frame_index], true);
-		irradiance_writer.sampled(0, nearest_sampler, radiance_pass.get_color_output(0).view).commit();
-		graph.execute(cube_to_oct_pass, [&](i32)
-		{
-			set_band_viewport(command_buffer, irradiance_atlas_total_size, desc.irradiance_entry_size,
-				in_band.first_row, in_band.row_count);
-			irradiance_relight_pipeline.bind(ctx);
-			vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-				irradiance_relight_pipeline_layout.layout, 0, 1, &irradiance_relight_sets[frame_index], 0, nullptr);
-			const IrradianceRelightPushConstants irradiance_push = {
-				.irradiance_entry_size = desc.irradiance_entry_size,
-				.radiance_total_size = moments_atlas_total_size,
-				.radiance_entry_size = desc.moments_entry_size,
-				.compute_irradiance = in_state.gi.compute_irradiance ? 1 : 0,
+			// ---- R1 inputs ----
+			DescriptorWriter sky_writer = sky_relight_descriptors.writer(ctx, sky_relight_sets[frame_index], true);
+			sky_writer.sampled(0, nearest_sampler, moments_oct_pass.get_color_output(3).view)
+				.buffer(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, in_band.probes_buffer)
+				.commit();
+			const bool sky_enabled = in_state.gi.render_sky_to_probes
+				&& sky_pass.has_active_atmosphere
+				&& bruneton_atmosphere_pass.has_precomputed;
+			const SkyRelightPushConstants sky_push = {
+				.sun_direction = HMM_V4V(sky_pass.active_sun_direction, 0.0f),
+				.light_color_and_sky_intensity = HMM_V4V(sky_pass.active_sun_color,
+					sky_enabled ? sky_pass.active_parameters.sky_intensity : 0.0f),
+				.planet_center_z = HMM_V4(sky_pass.active_parameters.planet_center_z_m, 0.0f, 0.0f, 0.0f),
+				.atlas = { moments_atlas_total_size, desc.moments_entry_size, 0, 0 },
 			};
-			irradiance_relight_pipeline_layout.push(ctx, irradiance_push);
-			vulkan_cmd_draw(ctx, 3, 1, 0, 0);
-		});
-		graph.make_sampled(cube_to_oct_pass);
+
+			// ---- R1 + R2: radiance band ----
+			graph.execute(radiance_pass, [&](i32)
+			{
+				set_band_viewport(command_buffer, moments_atlas_total_size, desc.moments_entry_size,
+					in_band.first_row, in_band.row_count);
+				// Sky texels get sky radiance (or 0 when there is no sky: intensity 0).
+				sky_relight_pipeline.bind(ctx);
+				const VkDescriptorSet sky_sets[2] = {
+					bruneton_atmosphere_pass.descriptors.persistent_sets.sets[frame_index],
+					sky_relight_sets[frame_index],
+				};
+				vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+					sky_relight_pipeline_layout.layout, 0, 2, sky_sets, 0, nullptr);
+				sky_relight_pipeline_layout.push(ctx, sky_push);
+				vulkan_cmd_draw(ctx, 3, 1, 0, 0);
+
+				capture_lighting_pipeline.bind(ctx);
+				vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+					::lighting_pass.pipeline_layout, 0, 1, &lighting_slot_sets[frame_index][slot], 0, nullptr);
+				vulkan_cmd_draw(ctx, 3, 1, 0, 0);
+			});
+			graph.make_sampled(radiance_pass);
+
+			// ---- R3: irradiance band ----
+			DescriptorWriter irradiance_writer = irradiance_relight_descriptors.writer(
+				ctx, irradiance_relight_sets[frame_index], true);
+			irradiance_writer.sampled(0, nearest_sampler, radiance_pass.get_color_output(0).view).commit();
+			graph.execute(cube_to_oct_pass, [&](i32)
+			{
+				set_band_viewport(command_buffer, irradiance_atlas_total_size, desc.irradiance_entry_size,
+					in_band.first_row, in_band.row_count);
+				irradiance_relight_pipeline.bind(ctx);
+				vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+					irradiance_relight_pipeline_layout.layout, 0, 1, &irradiance_relight_sets[frame_index], 0, nullptr);
+				const IrradianceRelightPushConstants irradiance_push = {
+					.irradiance_entry_size = desc.irradiance_entry_size,
+					.radiance_total_size = moments_atlas_total_size,
+					.radiance_entry_size = desc.moments_entry_size,
+					.compute_irradiance = in_state.gi.compute_irradiance ? 1 : 0,
+				};
+				irradiance_relight_pipeline_layout.push(ctx, irradiance_push);
+				vulkan_cmd_draw(ctx, 3, 1, 0, 0);
+			});
+			graph.make_sampled(cube_to_oct_pass);
+		}
 
 		// ---- R4: specular ----
 		render_specular_prefilter_batch(graph, ctx,
@@ -1205,7 +1208,7 @@ struct LightingCapture
 				for (i32 render_object_index : visible)
 				{
 					auto found = in_state.scene.objects.find(in_state.cull_entries[render_object_index].object_id);
-					if (found == in_state.scene.objects.end())
+					if (found == in_state.scene.objects.end() || !object_contributes_to_gi_scene(found->second))
 					{
 						continue;
 					}

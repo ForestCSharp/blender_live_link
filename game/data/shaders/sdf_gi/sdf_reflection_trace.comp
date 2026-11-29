@@ -57,7 +57,8 @@ void main()
 	vec3 view = normalize(sdf.camera_position.xyz - position.xyz);
 	uvec3 seed = uvec3(uvec2(half_pixel), uint(sdf.counts.z));
 	vec2 xi = vec2(sdf_hash(seed), sdf_hash(seed.yxz + 7u));
-	vec3 dir = reflect(-view, sampling_importance_sample_ggx(xi, normal, roughness));
+	vec3 half_vector = sampling_importance_sample_ggx_vndf(xi, view, normal, roughness);
+	vec3 dir = reflect(-view, half_vector);
 	if (dot(dir, normal) <= 0.0) dir = reflect(-view, normal);
 
 	vec3 screen_radiance = vec3(0.0);

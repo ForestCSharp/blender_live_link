@@ -1119,19 +1119,27 @@ void gi_scene_relight_step(FrameRenderGraph& graph, VulkanContext* ctx, GI_Scene
 	}
 	const i32 total_rows = (probe_count + slots_per_row - 1) / slots_per_row;
 	const i32 rows_per_frame = std::max(1, (GI_Scene::relight_probes_per_frame + slots_per_row - 1) / slots_per_row);
-	in_gi_scene.relight_row_cursor = std::clamp(in_gi_scene.relight_row_cursor, 0, total_rows - 1);
+	in_gi_scene.relight_row_cursor = std::clamp(in_gi_scene.relight_row_cursor, 0, total_rows);
 
 	ProbeRelightBand band = {};
-	band.first_row = in_gi_scene.relight_row_cursor;
-	band.row_count = std::min(rows_per_frame, total_rows - band.first_row);
-	band.first_probe = band.first_row * slots_per_row;
-	band.probe_count = std::min(band.row_count * slots_per_row, probe_count - band.first_probe);
+	if (in_gi_scene.relight_row_cursor < total_rows)
+	{
+		band.first_row = in_gi_scene.relight_row_cursor;
+		band.row_count = std::min(rows_per_frame, total_rows - band.first_row);
+		band.first_probe = band.first_row * slots_per_row;
+		band.probe_count = std::min(band.row_count * slots_per_row, probe_count - band.first_probe);
+	}
 
+	const i32 next_row_cursor = in_gi_scene.relight_row_cursor + band.row_count;
 	const i32 specular_total = (i32) in_gi_scene.specular_probes.length();
-	in_gi_scene.specular_relight_cursor = specular_total > 0 ? in_gi_scene.specular_relight_cursor % specular_total : 0;
-	band.specular_count = std::min(GI_Scene::relight_specular_probes_per_frame, specular_total - in_gi_scene.specular_relight_cursor);
-	band.specular_probes = in_gi_scene.specular_probes.data() + in_gi_scene.specular_relight_cursor;
-	band.specular_slots = in_gi_scene.specular_slots.data() + in_gi_scene.specular_relight_cursor;
+	in_gi_scene.specular_relight_cursor = std::clamp(in_gi_scene.specular_relight_cursor, 0, specular_total);
+	// Prefilter specular probes once all diffuse rows for this pass have updated radiance_pass.
+	if (next_row_cursor >= total_rows && in_gi_scene.specular_relight_cursor < specular_total)
+	{
+		band.specular_count = std::min(GI_Scene::relight_specular_probes_per_frame, specular_total - in_gi_scene.specular_relight_cursor);
+		band.specular_probes = in_gi_scene.specular_probes.data() + in_gi_scene.specular_relight_cursor;
+		band.specular_slots = in_gi_scene.specular_slots.data() + in_gi_scene.specular_relight_cursor;
+	}
 
 	LightingFsParams& fs = band.fs_params;
 	gi_scene_fill_lighting_fs_params(fs, in_gi_scene, in_state);
@@ -1168,10 +1176,11 @@ void gi_scene_relight_step(FrameRenderGraph& graph, VulkanContext* ctx, GI_Scene
 	capture.relight_band(graph, ctx, in_state, band);
 
 	in_gi_scene.specular_relight_cursor += band.specular_count;
-	in_gi_scene.relight_row_cursor += band.row_count;
-	if (in_gi_scene.relight_row_cursor >= total_rows)
+	in_gi_scene.relight_row_cursor = next_row_cursor;
+	if (in_gi_scene.relight_row_cursor >= total_rows && in_gi_scene.specular_relight_cursor >= specular_total)
 	{
 		in_gi_scene.relight_row_cursor = 0;
+		in_gi_scene.specular_relight_cursor = 0;
 		in_state.gi.relight_passes_remaining -= 1;
 	}
 }
@@ -1281,6 +1290,7 @@ void gi_scene_update(
 				// Geometry changed under every probe: light it from scratch.
 				in_state.gi.relight_passes_remaining = State::GiState::relight_pass_count;
 				in_gi_scene.relight_row_cursor = 0;
+				in_gi_scene.specular_relight_cursor = 0;
 				break;
 			}
 		}

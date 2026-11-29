@@ -54,6 +54,37 @@ vec3 sampling_importance_sample_ggx(
 		+ normal * half_vector.z);
 }
 
+// Heitz (2018) "Sampling the GGX Distribution of Visible Normals" (isotropic).
+vec3 sampling_importance_sample_ggx_vndf(
+	vec2 xi,
+	vec3 view,
+	vec3 normal,
+	float perceptual_roughness)
+{
+	float alpha = max(perceptual_roughness * perceptual_roughness, 0.001);
+	vec3 tangent;
+	vec3 bitangent;
+	sampling_build_orthonormal_basis(normal, tangent, bitangent);
+
+	vec3 ve = vec3(dot(view, tangent), dot(view, bitangent), max(dot(view, normal), 0.0001));
+	vec3 vh = normalize(vec3(alpha * ve.x, alpha * ve.y, ve.z));
+
+	float lensq = vh.x * vh.x + vh.y * vh.y;
+	vec3 t1 = lensq > 0.0 ? vec3(-vh.y, vh.x, 0.0) * inversesqrt(lensq) : vec3(1.0, 0.0, 0.0);
+	vec3 t2 = cross(vh, t1);
+
+	float r = sqrt(clamp(xi.x, 0.0, 1.0));
+	float phi = 2.0 * M_PI * xi.y;
+	float u1 = r * cos(phi);
+	float u2 = r * sin(phi);
+	float s = 0.5 * (1.0 + vh.z);
+	u2 = (1.0 - s) * sqrt(max(1.0 - u1 * u1, 0.0)) + s * u2;
+
+	vec3 nh = u1 * t1 + u2 * t2 + sqrt(max(0.0, 1.0 - u1 * u1 - u2 * u2)) * vh;
+	vec3 ne = normalize(vec3(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
+	return normalize(tangent * ne.x + bitangent * ne.y + normal * ne.z);
+}
+
 vec3 sampling_cosine_hemisphere(vec2 xi, vec3 normal)
 {
 	float phi = 2.0 * M_PI * xi.x;

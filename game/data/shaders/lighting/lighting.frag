@@ -291,7 +291,7 @@ vec3 sample_probe_radiance(GI_Probe probe, int probe_index, vec3 normal)
 			irradiance += sh9_coefficients[coefficient_offset + i].value.rgb
 				* sh9_basis(i, normal) * sh9_diffuse_convolution_factor(i);
 		}
-		return max(irradiance, vec3(0.0));
+		return max(irradiance, vec3(0.0)) / M_PI;
 	}
 
 	if (probe_radiance_mode == PROBE_RADIANCE_MODE_SG9)
@@ -384,11 +384,11 @@ int find_gi_octree_payload_index(vec3 position, out int out_specular_payload_ind
 
 // Blends one probe term over a cell's 8 corners: each corner weighted by how
 // much it faces the surface times its trilinear weight, then by radial-depth
-// visibility, and the unoccluded/occluded averages mixed by total visibility.
-// Diffuse uses the leaf cell, specular the coarser one. False if no weight.
+// visibility from a surface/view-biased query position. Diffuse uses the leaf
+// cell, specular the coarser one. False if no probe has any weight.
 bool gi_blend_cell(
 	int in_cell_index, bool in_specular, vec3 position, vec3 normal,
-	vec3 reflection_direction, float roughness, out vec3 out_value)
+	vec3 view_direction, vec3 reflection_direction, float roughness, out vec3 out_value)
 {
 	out_value = vec3(0.0);
 	bool probe_isolation_active = isolated_probe_index != -1;
@@ -396,6 +396,9 @@ bool gi_blend_cell(
 	vec3 cell_min_pos = gi_probes[cell.probe_indices[0]].position.xyz;
 	vec3 cell_max_pos = gi_probes[cell.probe_indices[7]].position.xyz;
 	vec3 cell_extent = max(cell_max_pos - cell_min_pos, vec3(0.00001));
+	float min_extent = min(min(cell_extent.x, cell_extent.y), cell_extent.z);
+	float surface_bias = clamp(min_extent * 0.05, 0.02, 0.25);
+	vec3 biased_position = position + (normal * 0.2 + view_direction * 0.8) * surface_bias;
 	vec3 alpha = clamp((position - cell_min_pos) / cell_extent, 0.0, 1.0);
 	vec3 unoccluded_value = vec3(0.0);
 	float unoccluded_weight = 0.0;
@@ -418,12 +421,13 @@ bool gi_blend_cell(
 		vec3 probe_value = in_specular
 			? sample_probe_specular(probe, reflection_direction, roughness)
 			: sample_probe_radiance(probe, probe_index, normal);
-		vec3 position_to_probe = probe.position.xyz - position;
-		vec3 probe_to_position = -position_to_probe;
-		float distance_to_pixel = length(probe_to_position);
-		vec3 direction_to_probe = normalize(position_to_probe);
+		vec3 position_to_probe = probe.position.xyz - biased_position;
+		float distance_to_pixel = length(position_to_probe);
+		bool coincident = distance_to_pixel < 1e-5;
+		vec3 direction_to_probe = coincident ? normal : (position_to_probe / distance_to_pixel);
 		vec3 direction_from_probe = -direction_to_probe;
-		float weight = (dot(direction_to_probe, normal) + 1.0) * 0.5;
+		float backface = (dot(direction_to_probe, normal) + 1.0) * 0.5;
+		float weight = square(backface) + 0.2;
 
 		float x_side = float(i & 1);
 		float y_side = float((i >> 1) & 1);
@@ -437,23 +441,25 @@ bool gi_blend_cell(
 		unoccluded_value += probe_value * weight;
 		unoccluded_weight += weight;
 
-		if (gi_probe_occlusion != 0)
+		if (gi_probe_occlusion != 0 && !coincident)
 		{
 			vec2 depth_uv = padded_atlas_uv_from_normal(
 				direction_from_probe, probe.atlas_idx, moments_atlas_total_size, moments_atlas_entry_size);
 			vec4 moments = texture(octahedral_depth_texture, depth_uv);
+			float clamped_distance = min(distance_to_pixel, max(probe.max_radial_depth, 0.00001));
 			if (probe_occlusion_mode == PROBE_OCCLUSION_MODE_EVRP4)
 			{
-				float normalized_depth = clamp(distance_to_pixel / max(probe.max_radial_depth, 0.00001), 0.0, 1.0);
+				float normalized_depth = clamp(clamped_distance / max(probe.max_radial_depth, 0.00001), 0.0, 1.0);
 				vec2 warped_depth = evrp_warp_depth(normalized_depth);
 				float positive = chebyshev_upper_bound(moments.x, moments.y, warped_depth.x, 0.00001);
 				float negative = chebyshev_upper_bound(moments.z, moments.w, warped_depth.y, 0.00001);
 				weight *= reduce_light_bleeding(min(positive, negative), 0.2);
 			}
-			else if (distance_to_pixel > moments.x)
+			else if (clamped_distance > moments.x)
 			{
-				float variance = abs(square(moments.x) - moments.y);
-				weight *= variance / (variance + square(distance_to_pixel - moments.x));
+				float variance = max(abs(square(moments.x) - moments.y), 0.0001);
+				float visibility = variance / (variance + square(clamped_distance - moments.x));
+				weight *= reduce_light_bleeding(visibility, 0.2);
 			}
 		}
 
@@ -466,14 +472,18 @@ bool gi_blend_cell(
 		occluded_weight += weight;
 	}
 
-	if (unoccluded_weight <= 0.0 || occluded_weight <= 0.0)
+	if (unoccluded_weight <= 0.0)
 	{
 		return false;
 	}
-	out_value = mix(
-		unoccluded_value / unoccluded_weight,
-		occluded_value / occluded_weight,
-		saturate(occluded_weight));
+	vec3 unoccluded_avg = unoccluded_value / unoccluded_weight;
+	if (occluded_weight <= 1e-6)
+	{
+		out_value = unoccluded_avg;
+		return true;
+	}
+	vec3 occluded_avg = occluded_value / occluded_weight;
+	out_value = mix(unoccluded_avg, occluded_avg, smoothstep(0.0, 1e-4, occluded_weight));
 	return true;
 }
 
@@ -676,9 +686,12 @@ void main()
 			const vec3 reflection_direction = reflect(-view_direction, normal);
 			const float n_dot_v = max(dot(normal, view_direction), 0.0);
 			const vec3 f0 = mix(vec3(0.04), color, vec3(metallic));
-			const vec3 environment_fresnel = fresnel_schlick_roughness(n_dot_v, f0, roughness);
-			const vec3 environment_diffuse_weight = (vec3(1.0) - environment_fresnel) * (1.0 - metallic);
 			const vec2 environment_brdf = texture(brdf_lut, vec2(n_dot_v, roughness)).rg;
+			const vec3 environment_specular_weight = f0 * environment_brdf.x + environment_brdf.y;
+			const vec3 environment_diffuse_weight = max(vec3(1.0) - environment_specular_weight, vec3(0.0)) * (1.0 - metallic);
+			const float specular_occlusion = clamp(
+				pow(n_dot_v + ambient_occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + ambient_occlusion,
+				0.0, 1.0);
 
 #if defined(SHADOWS_ENABLED)
 			if (shadow_debug_show_cascade_selection != 0)
@@ -736,9 +749,8 @@ void main()
 			{
 				vec3 irradiance = texture(sdf_gi_irradiance_tex, uv).rgb;
 				vec3 specular_radiance = texture(sdf_gi_specular_tex, uv).rgb;
-				vec3 indirect_diffuse = irradiance * color * environment_diffuse_weight;
-				vec3 indirect_specular = specular_radiance
-					* (environment_fresnel * environment_brdf.x + environment_brdf.y);
+				vec3 indirect_diffuse = irradiance * color * environment_diffuse_weight * ambient_occlusion;
+				vec3 indirect_specular = specular_radiance * environment_specular_weight * specular_occlusion;
 				final_color.xyz += (indirect_diffuse + indirect_specular) * gi_intensity;
 			}
 			else if (gi_enable != 0)
@@ -759,9 +771,8 @@ void main()
 							vec3 irradiance = sample_probe_radiance(probe, gi_fallback_probe_index, normal);
 							vec3 specular_radiance = sample_probe_specular(
 								probe, reflection_direction, roughness);
-							vec3 indirect_diffuse = irradiance * color * environment_diffuse_weight;
-							vec3 indirect_specular = specular_radiance
-								* (environment_fresnel * environment_brdf.x + environment_brdf.y);
+							vec3 indirect_diffuse = irradiance * color * environment_diffuse_weight * ambient_occlusion;
+							vec3 indirect_specular = specular_radiance * environment_specular_weight * specular_occlusion;
 							final_color.xyz += (indirect_diffuse + indirect_specular)
 								* gi_intensity;
 						}
@@ -770,24 +781,21 @@ void main()
 				else
 				{
 					vec3 irradiance;
-					if (gi_blend_cell(cell_index, false, position, normal, reflection_direction, roughness, irradiance))
+					if (gi_blend_cell(cell_index, false, position, normal, view_direction, reflection_direction, roughness, irradiance))
 					{
 						vec3 specular_radiance = vec3(0.0);
 						if (specular_cell_index >= 0)
 						{
 							gi_blend_cell(specular_cell_index, true, position, normal,
-								reflection_direction, roughness, specular_radiance);
+								view_direction, reflection_direction, roughness, specular_radiance);
 						}
-						vec3 indirect_diffuse = irradiance * color * environment_diffuse_weight;
-						vec3 indirect_specular = specular_radiance
-							* (environment_fresnel * environment_brdf.x + environment_brdf.y);
+						vec3 indirect_diffuse = irradiance * color * environment_diffuse_weight * ambient_occlusion;
+						vec3 indirect_specular = specular_radiance * environment_specular_weight * specular_occlusion;
 						final_color.xyz += (indirect_diffuse + indirect_specular)
 							* gi_intensity;
 					}
 				}
 			}
-
-			final_color *= ambient_occlusion;
 		}
 	}
 

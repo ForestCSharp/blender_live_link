@@ -622,6 +622,10 @@ namespace RenderSystem
 			// atmosphere update, before the main pass chain samples the probe atlas.
 			// The SDF method skips the octree entirely: no bake, relight or recapture cost.
 			const bool sdf_gi_active = in_state.gi.enable && in_state.gi.method == EGiMethod::SdfLumen;
+			if (!sdf_gi_active)
+			{
+				SdfGi::invalidate_history();
+			}
 			if (in_state.gi.method == EGiMethod::ProbeOctree)
 			{
 				CPU_TIMING_SCOPE("GI Scene Update");

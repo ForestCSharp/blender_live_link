@@ -26,7 +26,7 @@ vec3 sample_sh9(int index, vec3 normal)
 	vec3 result = vec3(0.0);
 	for (int i = 0; i < 9; ++i)
 		result += sh9_coefficients[index * 9 + i].value.rgb * sh9_basis(i, normal) * sh9_diffuse_convolution_factor(i);
-	return max(result, vec3(0.0));
+	return max(result, vec3(0.0)) / M_PI;
 }
 
 vec3 sample_sg9(int index, vec3 normal)

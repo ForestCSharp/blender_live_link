@@ -40,6 +40,11 @@ void main()
 	const int entry_size = pc.atlas.y;
 	const ivec2 slot = texel / entry_size;
 	const int probe_index = slot.y * (pc.atlas.x / entry_size) + slot.x;
+	if (probe_index < 0 || probe_index >= probes.length())
+	{
+		out_color = vec4(0.0, 0.0, 0.0, 1.0);
+		return;
+	}
 	const vec2 entry_uv = (vec2(texel - slot * entry_size) + 0.5) / float(entry_size);
 	const vec3 view_dir = octahedral_decode(make_padded_atlas_uv(entry_uv, float(entry_size)));
 
