@@ -41,69 +41,76 @@ layout(push_constant) uniform Push
 
 vec3 debug_camera_ray(ivec2 pixel)
 {
-	vec2 uv = (vec2(pixel) + 0.5) / vec2(sdf.screen.xy);
+	vec2 screen_uv = (vec2(pixel) + 0.5) / vec2(sdf.screen.xy);
 	// z = 0.5 stays finite with reverse-Z infinite projections (z = 0 is at infinity).
-	vec4 point = sdf.inv_view_projection * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.5, 1.0);
-	return normalize(point.xyz / point.w - sdf.camera_position.xyz);
+	vec4 world_point = sdf.inverse_view_projection * vec4(screen_uv.x * 2.0 - 1.0, 1.0 - screen_uv.y * 2.0, 0.5, 1.0);
+	return normalize(world_point.xyz / world_point.w - sdf.camera_position.xyz);
 }
 
 vec3 debug_view(ivec2 pixel, int mode)
 {
 	if (mode == DEBUG_PROBE_RADIANCE)
 	{
-		ivec2 probe = pixel / SDF_PROBE_TILE;
-		ivec2 oct = (pixel - probe * SDF_PROBE_TILE) * SDF_PROBE_RES / SDF_PROBE_TILE;
-		return imageLoad(filtered_image, probe * SDF_PROBE_RES + oct).rgb;
+		ivec2 probe_coord = pixel / SDF_PROBE_TILE;
+		ivec2 octahedral_coord = (pixel - probe_coord * SDF_PROBE_TILE) * SDF_PROBE_RES / SDF_PROBE_TILE;
+		return imageLoad(filtered_image, probe_coord * SDF_PROBE_RES + octahedral_coord).rgb;
 	}
-	vec3 dir = debug_camera_ray(pixel);
+	vec3 ray_direction = debug_camera_ray(pixel);
 	SdfHit hit;
-	bool found = sdf_trace(sdf.camera_position.xyz, dir, 1.0e4, hit);
+	bool hit_found = sdf_trace(sdf.camera_position.xyz, ray_direction, 1.0e4, hit);
 	if (mode == DEBUG_SDF_STEPS)
 	{
-		float t = float(hit.steps) / 64.0;
-		return vec3(t, 1.0 - abs(t * 2.0 - 1.0), 1.0 - t) * (found ? 1.0 : 0.3);
+		float step_fraction = float(hit.steps) / 64.0;
+		return vec3(step_fraction, 1.0 - abs(step_fraction * 2.0 - 1.0), 1.0 - step_fraction) * (hit_found ? 1.0 : 0.3);
 	}
-	if (!found) return mode == DEBUG_VOXEL_RADIANCE ? sdf_sample_sky(dir) : vec3(0.0);
+	if (!hit_found) return mode == DEBUG_VOXEL_RADIANCE ? sdf_sample_sky(ray_direction) : vec3(0.0);
 	if (mode == DEBUG_SDF_NORMALS) return sdf_gradient(hit.level, hit.position) * 0.5 + 0.5;
 	if (mode == DEBUG_VOXEL_ALBEDO) return sdf_sample_hit_albedo(hit.level, hit.position);
-	return sdf_sample_hit_radiance(hit.level, hit.position, dir).rgb;
+	return sdf_sample_hit_radiance(hit.level, hit.position, ray_direction).rgb;
 }
 
-// SH9 of the 4 probes around probe-grid point f (bilinear x normal agreement x
+// SH9 of the 4 probes around probe_grid_coord (bilinear x normal agreement x
 // plane distance), normalised. False when no probe is compatible.
-bool gather_sh(ivec2 pixel, vec2 f, vec3 position, vec3 normal, float tolerance, out vec3 sh[9])
+bool gather_sh(ivec2 pixel, vec2 probe_grid_coord, vec3 surface_position, vec3 surface_normal,
+	float plane_tolerance, out vec3 out_sh[9])
 {
-	ivec2 base = ivec2(floor(f));
-	vec2 frac_part = f - vec2(base);
-	for (int i = 0; i < 9; ++i) sh[i] = vec3(0.0);
+	ivec2 base_probe = ivec2(floor(probe_grid_coord));
+	vec2 fractional_offset = probe_grid_coord - vec2(base_probe);
+	for (int coeff_index = 0; coeff_index < 9; ++coeff_index) out_sh[coeff_index] = vec3(0.0);
 	float weight_sum = 0.0;
-	for (int c = 0; c < 4; ++c)
+	for (int corner_index = 0; corner_index < 4; ++corner_index)
 	{
-		ivec2 corner = ivec2(c & 1, c >> 1);
-		ivec2 probe = clamp(base + corner, ivec2(0), sdf.screen.zw - 1);
-		vec4 probe_position = imageLoad(probe_position_image, probe);
+		ivec2 corner_offset = ivec2(corner_index & 1, corner_index >> 1);
+		ivec2 probe_coord = clamp(base_probe + corner_offset, ivec2(0), sdf.screen.zw - 1);
+		vec4 probe_position = imageLoad(probe_position_image, probe_coord);
 		if (probe_position.w < 0.5) continue;
-		vec3 probe_normal = imageLoad(probe_normal_image, probe).xyz;
-		vec2 bilinear = mix(1.0 - frac_part, frac_part, vec2(corner));
-		float plane_distance = abs(dot(probe_position.xyz - position, normal));
-		float w = bilinear.x * bilinear.y
-			* pow(max(dot(probe_normal, normal), 0.0), 4.0)
-			* exp(-plane_distance / tolerance);
-		if (w <= 1e-5) continue;
-		uint probe_index = uint(probe.y * sdf.screen.z + probe.x);
-		for (int i = 0; i < 9; ++i) sh[i] += probe_sh[probe_index * 9u + uint(i)].rgb * w;
-		weight_sum += w;
+		vec3 probe_normal = imageLoad(probe_normal_image, probe_coord).xyz;
+		vec2 bilinear_weights = mix(1.0 - fractional_offset, fractional_offset, vec2(corner_offset));
+		float plane_distance = abs(dot(probe_position.xyz - surface_position, surface_normal));
+		float probe_weight = bilinear_weights.x * bilinear_weights.y
+			* pow(max(dot(probe_normal, surface_normal), 0.0), 4.0)
+			* exp(-plane_distance / plane_tolerance);
+		if (probe_weight <= 1e-5) continue;
+		uint probe_index = uint(probe_coord.y * sdf.screen.z + probe_coord.x);
+		for (int coeff_index = 0; coeff_index < 9; ++coeff_index)
+		{
+			out_sh[coeff_index] += probe_sh[probe_index * 9u + uint(coeff_index)].rgb * probe_weight;
+		}
+		weight_sum += probe_weight;
 	}
 	if (weight_sum <= 1e-5)
 	{
 		// No compatible neighbour: fall back to this pixel's own tile probe.
-		ivec2 probe = min(pixel / SDF_PROBE_TILE, sdf.screen.zw - 1);
-		if (imageLoad(probe_position_image, probe).w < 0.5) return false;
-		uint probe_index = uint(probe.y * sdf.screen.z + probe.x);
-		for (int i = 0; i < 9; ++i) sh[i] = probe_sh[probe_index * 9u + uint(i)].rgb;
+		ivec2 probe_coord = min(pixel / SDF_PROBE_TILE, sdf.screen.zw - 1);
+		if (imageLoad(probe_position_image, probe_coord).w < 0.5) return false;
+		uint probe_index = uint(probe_coord.y * sdf.screen.z + probe_coord.x);
+		for (int coeff_index = 0; coeff_index < 9; ++coeff_index)
+		{
+			out_sh[coeff_index] = probe_sh[probe_index * 9u + uint(coeff_index)].rgb;
+		}
 		return true;
 	}
-	for (int i = 0; i < 9; ++i) sh[i] /= weight_sum;
+	for (int coeff_index = 0; coeff_index < 9; ++coeff_index) out_sh[coeff_index] /= weight_sum;
 	return true;
 }
 
@@ -120,16 +127,16 @@ void main()
 		return;
 	}
 
-	vec4 position = texelFetch(gbuffer_position_tex, pixel, 0);
-	if (position.w < 0.5)
+	vec4 surface_position = texelFetch(gbuffer_position_tex, pixel, 0);
+	if (surface_position.w < 0.5)
 	{
 		imageStore(irradiance_image, pixel, vec4(0.0));
 		imageStore(specular_image, pixel, vec4(0.0));
 		imageStore(history_image, pixel, vec4(0.0));
 		return;
 	}
-	vec3 normal = normalize(texelFetch(gbuffer_normal_tex, pixel, 0).xyz);
-	float tolerance = 0.02 * length(position.xyz - sdf.camera_position.xyz) + 0.1;
+	vec3 surface_normal = normalize(texelFetch(gbuffer_normal_tex, pixel, 0).xyz);
+	float plane_tolerance = 0.02 * length(surface_position.xyz - sdf.camera_position.xyz) + 0.1;
 
 	// The probes are looked up from a point jittered by up to half a tile each frame,
 	// so a probe's error spreads over more pixels and the history below averages it
@@ -139,29 +146,30 @@ void main()
 	vec2 jitter = accumulate
 		? vec2(sdf_hash(uvec3(uvec2(pixel), uint(sdf.counts.z))), sdf_hash(uvec3(uvec2(pixel.yx), uint(sdf.counts.z) + 17u))) - 0.5
 		: vec2(0.0);
-	vec3 sh[9];
+	vec3 sh_coefficients[9];
 	vec3 irradiance = vec3(0.0);
 	vec3 specular = vec3(0.0);
-	if (gather_sh(pixel, (vec2(pixel) + 0.5) / float(SDF_PROBE_TILE) - 0.5 + jitter, position.xyz, normal, tolerance, sh))
+	vec2 probe_grid_coord = (vec2(pixel) + 0.5) / float(SDF_PROBE_TILE) - 0.5 + jitter;
+	if (gather_sh(pixel, probe_grid_coord, surface_position.xyz, surface_normal, plane_tolerance, sh_coefficients))
 	{
-		vec3 view = normalize(sdf.camera_position.xyz - position.xyz);
-		vec3 reflection = reflect(-view, normal);
-		for (int i = 0; i < 9; ++i)
+		vec3 view_direction = normalize(sdf.camera_position.xyz - surface_position.xyz);
+		vec3 reflection_direction = reflect(-view_direction, surface_normal);
+		for (int coeff_index = 0; coeff_index < 9; ++coeff_index)
 		{
-			irradiance += sh[i] * (sh9_diffuse_convolution_factor(i) * sh9_basis(i, normal));
-			specular += sh[i] * sh9_basis(i, reflection);
+			irradiance += sh_coefficients[coeff_index] * (sh9_diffuse_convolution_factor(coeff_index) * sh9_basis(coeff_index, surface_normal));
+			specular += sh_coefficients[coeff_index] * sh9_basis(coeff_index, reflection_direction);
 		}
 		irradiance = max(irradiance, vec3(0.0)) / M_PI;
 		specular = max(specular, vec3(0.0));
 	}
 
 	// Per-pixel temporal, reprojected with the surface (same scheme as sdf_reflection_resolve.comp).
-	float view_depth = (sdf.view_projection * position).w;
-	vec4 previous_clip = sdf.prev_view_projection * vec4(position.xyz, 1.0);
+	float view_depth = (sdf.view_projection * surface_position).w;
+	vec4 previous_clip = sdf.previous_view_projection * vec4(surface_position.xyz, 1.0);
 	if (accumulate && push.flags.x != 0 && previous_clip.w > 1e-4)
 	{
-		vec2 ndc = previous_clip.xy / previous_clip.w;
-		vec2 previous_uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);	// temporal_aa.frag convention
+		vec2 normalized_device_coords = previous_clip.xy / previous_clip.w;
+		vec2 previous_uv = vec2(normalized_device_coords.x * 0.5 + 0.5, 0.5 - normalized_device_coords.y * 0.5);	// temporal_aa.frag convention
 		if (all(greaterThanEqual(previous_uv, vec2(0.0))) && all(lessThan(previous_uv, vec2(1.0))))
 		{
 			vec4 history = textureLod(previous_history_tex, previous_uv, 0.0);

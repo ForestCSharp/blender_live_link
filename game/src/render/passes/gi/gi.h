@@ -653,6 +653,7 @@ u32 gi_bake_format_bytes(const VkFormat in_format)
 	switch (in_format)
 	{
 		case VK_FORMAT_R8G8B8A8_UNORM: return 4;
+		case VK_FORMAT_R16G16_SFLOAT: return 4;
 		case VK_FORMAT_R32G32_SFLOAT: return 8;
 		case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
 		case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;

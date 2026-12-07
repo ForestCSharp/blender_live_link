@@ -17,52 +17,52 @@ layout(set = 0, binding = 4, rgba32f) uniform readonly image2D previous_probe_po
 layout(set = 0, binding = 5, rgba16f) uniform readonly image2D previous_probe_normal_image;
 layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D history_image;
 
-float surface_tolerance(vec3 p)
+float surface_tolerance(vec3 world_position)
 {
-	return 0.02 * length(p - sdf.camera_position.xyz) + 0.1;
+	return 0.02 * length(world_position - sdf.camera_position.xyz) + 0.1;
 }
 
 void main()
 {
-	ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(texel, sdf.screen.zw * SDF_PROBE_RES))) return;
-	ivec2 probe = texel / SDF_PROBE_RES;
-	ivec2 oct = texel - probe * SDF_PROBE_RES;
-	vec4 current = imageLoad(trace_image, texel);
-	vec4 position = imageLoad(probe_position_image, probe);
-	if (position.w < 0.5 || sdf.debug.y == 0 || sdf.debug.w == 0)
+	ivec2 atlas_texel = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(atlas_texel, sdf.screen.zw * SDF_PROBE_RES))) return;
+	ivec2 probe_coord = atlas_texel / SDF_PROBE_RES;
+	ivec2 octahedral_coord = atlas_texel - probe_coord * SDF_PROBE_RES;
+	vec4 current_trace = imageLoad(trace_image, atlas_texel);
+	vec4 probe_position = imageLoad(probe_position_image, probe_coord);
+	if (probe_position.w < 0.5 || sdf.debug.y == 0 || sdf.debug.w == 0)
 	{
-		imageStore(history_image, texel, current);
+		imageStore(history_image, atlas_texel, current_trace);
 		return;
 	}
-	vec3 normal = imageLoad(probe_normal_image, probe).xyz;
-	vec4 previous_clip = sdf.prev_view_projection * vec4(position.xyz, 1.0);
-	vec4 result = current;
+	vec3 probe_normal = imageLoad(probe_normal_image, probe_coord).xyz;
+	vec4 previous_clip = sdf.previous_view_projection * vec4(probe_position.xyz, 1.0);
+	vec4 result = current_trace;
 	if (previous_clip.w > 0.0)
 	{
-		vec2 ndc = previous_clip.xy / previous_clip.w;
-		vec2 previous_uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);	// temporal_aa.frag convention
+		vec2 normalized_device_coords = previous_clip.xy / previous_clip.w;
+		vec2 previous_uv = vec2(normalized_device_coords.x * 0.5 + 0.5, 0.5 - normalized_device_coords.y * 0.5);	// temporal_aa.frag convention
 		if (all(greaterThanEqual(previous_uv, vec2(0.0))) && all(lessThan(previous_uv, vec2(1.0))))
 		{
 			ivec2 previous_probe = clamp(ivec2(previous_uv * vec2(sdf.screen.xy)) / SDF_PROBE_TILE,
 				ivec2(0), sdf.screen.zw - 1);
 			vec4 previous_position = imageLoad(previous_probe_position_image, previous_probe);
 			vec3 previous_normal = imageLoad(previous_probe_normal_image, previous_probe).xyz;
-			float tolerance = surface_tolerance(position.xyz);
+			float plane_tolerance = surface_tolerance(probe_position.xyz);
 			if (previous_position.w > 0.5
-				&& abs(dot(previous_position.xyz - position.xyz, normal)) < tolerance
-				&& dot(previous_normal, normal) > 0.8
-				&& distance(previous_position.xyz, position.xyz) < tolerance * 8.0)
+				&& abs(dot(previous_position.xyz - probe_position.xyz, probe_normal)) < plane_tolerance
+				&& dot(previous_normal, probe_normal) > 0.8
+				&& distance(previous_position.xyz, probe_position.xyz) < plane_tolerance * 8.0)
 			{
-				vec4 history = imageLoad(previous_history_image, previous_probe * SDF_PROBE_RES + oct);
+				vec4 history = imageLoad(previous_history_image, previous_probe * SDF_PROBE_RES + octahedral_coord);
 				if (history.a > 0.0)
 				{
 					// A texel with no sample this frame (near the horizon) keeps its history.
 					// a (hit distance) blends with the colour.
-					result = current.a > 0.0 ? mix(history, current, 1.0 - sdf.settings.y) : history;
+					result = current_trace.a > 0.0 ? mix(history, current_trace, 1.0 - sdf.settings.y) : history;
 				}
 			}
 		}
 	}
-	imageStore(history_image, texel, result);
+	imageStore(history_image, atlas_texel, result);
 }

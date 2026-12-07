@@ -11,11 +11,11 @@ layout(set = 0, binding = 1, rgba8) uniform writeonly image3D normal_emission_im
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image3D radiance_front_image;
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image3D radiance_back_image;
 
-layout(push_constant) uniform PushConstants { ivec4 level; } pc;
+layout(push_constant) uniform PushConstants { ivec4 level; } push_constants;
 
 void main()
 {
-	ivec3 texel = ivec3(gl_GlobalInvocationID.xy, gl_GlobalInvocationID.z + pc.level.x * SDF_LEVEL_RES);
+	ivec3 texel = ivec3(gl_GlobalInvocationID.xy, gl_GlobalInvocationID.z + push_constants.level.x * SDF_LEVEL_RES);
 	imageStore(albedo_image, texel, vec4(0.0));
 	imageStore(normal_emission_image, texel, vec4(0.5, 0.5, 1.0, 0.0));
 	imageStore(radiance_front_image, texel, vec4(0.0));

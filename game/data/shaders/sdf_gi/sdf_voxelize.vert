@@ -15,7 +15,7 @@ layout(push_constant) uniform PushConstants
 	mat4 view_projection;
 	vec4 level_origin_voxel;	// xyz = level min corner, w = voxel size
 	ivec4 level;				// x = level index
-} pc;
+} push_constants;
 
 layout(location = 0) out vec4 out_world_position;
 layout(location = 1) out vec4 out_world_normal;
@@ -24,13 +24,13 @@ layout(location = 3) flat out int out_material_index;
 
 void main()
 {
-	ObjectData obj = object_data_array[gl_InstanceIndex];
+	ObjectData instance_data = object_data_array[gl_InstanceIndex];
 	GeometryVertexSample vertex = geometry_static_vertex(in_position, in_normal);
 	GeometryWorldVertex world_vertex = geometry_world_vertex(
-		obj.model_matrix, obj.rotation_matrix, vertex.local_position, vertex.local_normal);
+		instance_data.model_matrix, instance_data.rotation_matrix, vertex.local_position, vertex.local_normal);
 	out_world_position = world_vertex.position;
 	out_world_normal = world_vertex.normal;
 	out_texcoord = in_texcoord;
-	out_material_index = obj.material_index;
-	gl_Position = pc.view_projection * out_world_position;
+	out_material_index = instance_data.material_index;
+	gl_Position = push_constants.view_projection * out_world_position;
 }

@@ -30,15 +30,18 @@ layout(push_constant) uniform Push
 #define SCREEN_STEPS 24
 #define SCREEN_MAX_DISTANCE 8.0
 
-// t_clear: distance the screen trace already cleared; the SDF continues from there.
-vec3 world_trace(vec3 position, vec3 normal, vec3 dir, float t_clear)
+// screen_clear_distance: distance the screen trace already cleared; the SDF continues from there.
+vec3 world_trace(vec3 surface_position, vec3 surface_normal, vec3 ray_direction, float screen_clear_distance)
 {
-	int level = max(sdf_finest_level(position), 0);
+	int level = max(sdf_finest_level(surface_position), 0);
 	// Same start offset as the screen probes: the SDF can't resolve the surface itself.
-	vec3 origin = position + normal * (1.5 * sdf_voxel_size(level)) + dir * t_clear;
+	vec3 sdf_ray_origin = surface_position + surface_normal * (1.5 * sdf_voxel_size(level)) + ray_direction * screen_clear_distance;
 	SdfHit hit;
-	if (sdf_trace(origin, dir, 1.0e4, hit)) return sdf_sample_hit_radiance(hit.level, hit.position, dir).rgb;
-	return sdf_sample_sky(dir);
+	if (sdf_trace(sdf_ray_origin, ray_direction, 1.0e4, hit))
+	{
+		return sdf_sample_hit_radiance(hit.level, hit.position, ray_direction).rgb;
+	}
+	return sdf_sample_sky(ray_direction);
 }
 
 void main()
@@ -46,34 +49,37 @@ void main()
 	ivec2 half_pixel = ivec2(gl_GlobalInvocationID.xy);
 	if (any(greaterThanEqual(half_pixel, imageSize(trace_image)))) return;
 	ivec2 pixel = min(half_pixel * 2 + push.offset.xy, sdf.screen.xy - 1);
-	vec4 position = texelFetch(gbuffer_position_tex, pixel, 0);
+	vec4 surface_position = texelFetch(gbuffer_position_tex, pixel, 0);
 	float roughness = texelFetch(gbuffer_rme_tex, pixel, 0).r;
-	if (position.w < 0.5 || roughness >= SDF_REFLECTION_MAX_ROUGHNESS)
+	if (surface_position.w < 0.5 || roughness >= SDF_REFLECTION_MAX_ROUGHNESS)
 	{
 		imageStore(trace_image, half_pixel, vec4(0.0));
 		return;
 	}
-	vec3 normal = normalize(texelFetch(gbuffer_normal_tex, pixel, 0).xyz);
-	vec3 view = normalize(sdf.camera_position.xyz - position.xyz);
-	uvec3 seed = uvec3(uvec2(half_pixel), uint(sdf.counts.z));
-	vec2 xi = vec2(sdf_hash(seed), sdf_hash(seed.yxz + 7u));
-	vec3 half_vector = sampling_importance_sample_ggx_vndf(xi, view, normal, roughness);
-	vec3 dir = reflect(-view, half_vector);
-	if (dot(dir, normal) <= 0.0) dir = reflect(-view, normal);
+	vec3 surface_normal = normalize(texelFetch(gbuffer_normal_tex, pixel, 0).xyz);
+	vec3 view_direction = normalize(sdf.camera_position.xyz - surface_position.xyz);
+	uvec3 random_seed = uvec3(uvec2(half_pixel), uint(sdf.counts.z));
+	vec2 random_sample = vec2(sdf_hash(random_seed), sdf_hash(random_seed.yxz + 7u));
+	vec3 half_vector = sampling_importance_sample_ggx_vndf(random_sample, view_direction, surface_normal, roughness);
+	vec3 reflection_direction = reflect(-view_direction, half_vector);
+	if (dot(reflection_direction, surface_normal) <= 0.0) reflection_direction = reflect(-view_direction, surface_normal);
 
 	vec3 screen_radiance = vec3(0.0);
-	float confidence = 0.0;
-	float t_clear = 0.0;
+	float screen_hit_confidence = 0.0;
+	float screen_clear_distance = 0.0;
 	if (push.offset.z != 0)
 	{
-		vec3 origin = position.xyz + normal * (0.002 * length(sdf.camera_position.xyz - position.xyz) + 0.01);
-		confidence = sdf_screen_trace(gbuffer_position_tex, gbuffer_normal_tex, previous_color_tex,
-			origin, dir, SCREEN_MAX_DISTANCE, SCREEN_STEPS, sdf_hash(seed.zxy + 13u), screen_radiance, t_clear);
+		vec3 screen_ray_origin = surface_position.xyz
+			+ surface_normal * (0.002 * length(sdf.camera_position.xyz - surface_position.xyz) + 0.01);
+		screen_hit_confidence = sdf_screen_trace(gbuffer_position_tex, gbuffer_normal_tex, previous_color_tex,
+			screen_ray_origin, reflection_direction, SCREEN_MAX_DISTANCE, SCREEN_STEPS,
+			sdf_hash(random_seed.zxy + 13u), screen_radiance, screen_clear_distance);
 	}
 	vec3 radiance = screen_radiance;
-	if (confidence < 1.0)
+	if (screen_hit_confidence < 1.0)
 	{
-		radiance = mix(world_trace(position.xyz, normal, dir, t_clear), screen_radiance, confidence);
+		radiance = mix(world_trace(surface_position.xyz, surface_normal, reflection_direction, screen_clear_distance),
+			screen_radiance, screen_hit_confidence);
 	}
 	imageStore(trace_image, half_pixel, vec4(radiance, 1.0));
 }

@@ -48,9 +48,9 @@ void main()
 	const float center_depth = force_fully_visible != 0
 		? max_radial_depth
 		: sample_radial_depth(uv);
+	const float normalized_depth = clamp(center_depth / max(max_radial_depth, 0.00001), 0.0, 1.0);
 	if (probe_occlusion_mode == PROBE_OCCLUSION_MODE_EVRP4)
 	{
-		const float normalized_depth = clamp(center_depth / max_radial_depth, 0.0, 1.0);
 		const vec2 warped_depth = vec2(
 			exp(EVRP_POSITIVE_EXPONENT * normalized_depth),
 			-exp(-EVRP_NEGATIVE_EXPONENT * normalized_depth)
@@ -65,11 +65,11 @@ void main()
 	}
 	else
 	{
-		const float depth_dx = dFdx(center_depth);
-		const float depth_dy = dFdy(center_depth);
+		const float depth_dx = dFdx(normalized_depth);
+		const float depth_dy = dFdy(normalized_depth);
 		const float derivative_bias = 0.25 * ((depth_dx * depth_dx) + (depth_dy * depth_dy));
 
-		frag_color = vec4(center_depth, (center_depth * center_depth) + derivative_bias, 0.0, 0.0);
+		frag_color = vec4(normalized_depth, (normalized_depth * normalized_depth) + derivative_bias, 0.0, 0.0);
 	}
 
 	// Geometry cache. The capture draws are 1:1 with the G-buffer, so these
@@ -79,5 +79,7 @@ void main()
 	const bool is_geometry = world_position.w > 0.0;
 	out_cache_surface = is_geometry ? vec4(clamp(texture(color_tex, uv).rgb, 0.0, 1.0), rme.r) : vec4(0.0);
 	out_cache_normal = is_geometry ? vec4(normalize(texture(normal_tex, uv).xyz) * 0.5 + 0.5, rme.g) : vec4(0.0);
-	out_cache_hit = is_geometry ? vec4(length(world_position.xyz - capture_location), rme.b, 0.0, 0.0) : vec4(0.0);
+	out_cache_hit = is_geometry
+		? vec4(min(length(world_position.xyz - capture_location), 65000.0), min(rme.b, 65000.0), 0.0, 0.0)
+		: vec4(0.0);
 }

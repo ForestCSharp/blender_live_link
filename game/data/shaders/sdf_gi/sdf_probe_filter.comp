@@ -20,37 +20,46 @@ layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D filtered_image;
 
 void main()
 {
-	ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(texel, sdf.screen.zw * SDF_PROBE_RES))) return;
-	ivec2 probe = texel / SDF_PROBE_RES;
-	ivec2 oct = texel - probe * SDF_PROBE_RES;
-	vec4 center = imageLoad(input_image, texel);
-	vec4 position = imageLoad(probe_position_image, probe);
-	if (position.w < 0.5 || center.a <= 0.0 || sdf.debug.z == 0)
+	ivec2 atlas_texel = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(atlas_texel, sdf.screen.zw * SDF_PROBE_RES))) return;
+	ivec2 probe_coord = atlas_texel / SDF_PROBE_RES;
+	ivec2 octahedral_coord = atlas_texel - probe_coord * SDF_PROBE_RES;
+	vec4 center_sample = imageLoad(input_image, atlas_texel);
+	vec4 probe_position = imageLoad(probe_position_image, probe_coord);
+	if (probe_position.w < 0.5 || center_sample.a <= 0.0 || sdf.debug.z == 0)
 	{
-		imageStore(filtered_image, texel, center);
+		imageStore(filtered_image, atlas_texel, center_sample);
 		return;
 	}
-	vec3 normal = imageLoad(probe_normal_image, probe).xyz;
-	vec3 dir = octahedral_decode((vec2(oct) + 0.5) / float(SDF_PROBE_RES) * 2.0 - 1.0);
-	float tolerance = 0.02 * length(position.xyz - sdf.camera_position.xyz) + 0.1;
-	vec3 sum = center.rgb;
+	vec3 probe_normal = imageLoad(probe_normal_image, probe_coord).xyz;
+	vec3 ray_direction = octahedral_decode((vec2(octahedral_coord) + 0.5) / float(SDF_PROBE_RES) * 2.0 - 1.0);
+	float plane_tolerance = 0.02 * length(probe_position.xyz - sdf.camera_position.xyz) + 0.1;
+	vec3 radiance_sum = center_sample.rgb;
 	float weight_sum = 1.0;
-	for (int y = -1; y <= 1; ++y)
-	for (int x = -1; x <= 1; ++x)
+	for (int offset_y = -1; offset_y <= 1; ++offset_y)
+	for (int offset_x = -1; offset_x <= 1; ++offset_x)
 	{
-		ivec2 neighbor = probe + ivec2(x, y);
-		if ((x == 0 && y == 0) || any(lessThan(neighbor, ivec2(0))) || any(greaterThanEqual(neighbor, sdf.screen.zw))) continue;
-		vec4 neighbor_position = imageLoad(probe_position_image, neighbor);
+		ivec2 neighbor_probe = probe_coord + ivec2(offset_x, offset_y);
+		if ((offset_x == 0 && offset_y == 0)
+			|| any(lessThan(neighbor_probe, ivec2(0)))
+			|| any(greaterThanEqual(neighbor_probe, sdf.screen.zw)))
+		{
+			continue;
+		}
+		vec4 neighbor_position = imageLoad(probe_position_image, neighbor_probe);
 		if (neighbor_position.w < 0.5) continue;
-		vec3 neighbor_normal = imageLoad(probe_normal_image, neighbor).xyz;
-		if (dot(neighbor_normal, normal) < 0.7 || abs(dot(neighbor_position.xyz - position.xyz, normal)) > tolerance) continue;
-		vec4 value = imageLoad(input_image, neighbor * SDF_PROBE_RES + oct);
-		if (value.a <= 0.0) continue;
-		vec3 to_hit = neighbor_position.xyz + dir * value.a - position.xyz;
-		if (dot(to_hit, dir) < SDF_FILTER_COS_MAX_HIT_ANGLE * length(to_hit)) continue;
-		sum += value.rgb;
+		vec3 neighbor_normal = imageLoad(probe_normal_image, neighbor_probe).xyz;
+		if (dot(neighbor_normal, probe_normal) < 0.7
+			|| abs(dot(neighbor_position.xyz - probe_position.xyz, probe_normal)) > plane_tolerance)
+		{
+			continue;
+		}
+		vec4 neighbor_sample = imageLoad(input_image, neighbor_probe * SDF_PROBE_RES + octahedral_coord);
+		if (neighbor_sample.a <= 0.0) continue;
+		vec3 vector_to_hit = neighbor_position.xyz + ray_direction * neighbor_sample.a - probe_position.xyz;
+		if (dot(vector_to_hit, ray_direction) < SDF_FILTER_COS_MAX_HIT_ANGLE * length(vector_to_hit)) continue;
+		radiance_sum += neighbor_sample.rgb;
 		weight_sum += 1.0;
 	}
-	imageStore(filtered_image, texel, vec4(sum / weight_sum, center.a));
+	imageStore(filtered_image, atlas_texel, vec4(radiance_sum / weight_sum, center_sample.a));
 }

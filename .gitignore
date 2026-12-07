@@ -22,3 +22,6 @@ __pycache__/
 *.pyo
 *.pyd
 /blend_files/addons/
+
+# Poly Haven download cache (polyhaven_test.blend packs its textures)
+/blend_files/polyhaven/

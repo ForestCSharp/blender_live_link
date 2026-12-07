@@ -39,65 +39,66 @@ shared float sample_distance[SDF_PROBE_RES * SDF_PROBE_RES];
 
 void main()
 {
-	ivec2 probe = ivec2(gl_WorkGroupID.xy);
-	ivec2 local = ivec2(gl_LocalInvocationID.xy);
-	ivec2 texel = probe * SDF_PROBE_RES + local;
-	vec4 position = imageLoad(probe_position_image, probe);
-	if (position.w < 0.5)
+	ivec2 probe_coord = ivec2(gl_WorkGroupID.xy);
+	ivec2 octahedral_coord = ivec2(gl_LocalInvocationID.xy);
+	ivec2 atlas_texel = probe_coord * SDF_PROBE_RES + octahedral_coord;
+	vec4 probe_position = imageLoad(probe_position_image, probe_coord);
+	if (probe_position.w < 0.5)
 	{
-		imageStore(trace_image, texel, vec4(0.0));
+		imageStore(trace_image, atlas_texel, vec4(0.0));
 		return;
 	}
-	vec3 normal = imageLoad(probe_normal_image, probe).xyz;
-	uvec3 seed = uvec3(uvec2(texel), uint(sdf.counts.z));
-	vec2 jitter = vec2(sdf_hash(seed), sdf_hash(seed.yxz + 3u));
-	vec3 dir = octahedral_decode((vec2(local) + jitter) / float(SDF_PROBE_RES) * 2.0 - 1.0);
-	uint target = gl_LocalInvocationIndex;
-	float below = dot(dir, normal);
-	if (below <= 0.0)
+	vec3 probe_normal = imageLoad(probe_normal_image, probe_coord).xyz;
+	uvec3 random_seed = uvec3(uvec2(atlas_texel), uint(sdf.counts.z));
+	vec2 jitter = vec2(sdf_hash(random_seed), sdf_hash(random_seed.yxz + 3u));
+	vec3 ray_direction = octahedral_decode((vec2(octahedral_coord) + jitter) / float(SDF_PROBE_RES) * 2.0 - 1.0);
+	uint target_texel_index = gl_LocalInvocationIndex;
+	float normal_dot_ray = dot(ray_direction, probe_normal);
+	if (normal_dot_ray <= 0.0)
 	{
 		// Mirror across the surface plane: uniform below maps to uniform above.
-		dir = normalize(dir - (2.0 * below - 1e-3) * normal);
-		ivec2 mirrored = clamp(ivec2((octahedral_encode(dir) * 0.5 + 0.5) * float(SDF_PROBE_RES)),
+		ray_direction = normalize(ray_direction - (2.0 * normal_dot_ray - 1e-3) * probe_normal);
+		ivec2 mirrored_octahedral_coord = clamp(ivec2((octahedral_encode(ray_direction) * 0.5 + 0.5) * float(SDF_PROBE_RES)),
 			ivec2(0), ivec2(SDF_PROBE_RES - 1));
-		target = uint(mirrored.y * SDF_PROBE_RES + mirrored.x);
+		target_texel_index = uint(mirrored_octahedral_coord.y * SDF_PROBE_RES + mirrored_octahedral_coord.x);
 	}
 	vec3 screen_radiance = vec3(0.0);
-	float confidence = 0.0;
-	float t_clear = 0.0;
+	float screen_hit_confidence = 0.0;
+	float screen_clear_distance = 0.0;
 	if (push.flags.z != 0)
 	{
-		vec3 screen_origin = position.xyz + normal * (0.002 * length(sdf.camera_position.xyz - position.xyz) + 0.01);
-		confidence = sdf_screen_trace(gbuffer_position_tex, gbuffer_normal_tex, previous_color_tex,
-			screen_origin, dir, SCREEN_MAX_DISTANCE, SCREEN_STEPS, sdf_hash(seed.zxy + 13u), screen_radiance, t_clear);
+		vec3 screen_origin = probe_position.xyz + probe_normal * (0.002 * length(sdf.camera_position.xyz - probe_position.xyz) + 0.01);
+		screen_hit_confidence = sdf_screen_trace(gbuffer_position_tex, gbuffer_normal_tex, previous_color_tex,
+			screen_origin, ray_direction, SCREEN_MAX_DISTANCE, SCREEN_STEPS,
+			sdf_hash(random_seed.zxy + 13u), screen_radiance, screen_clear_distance);
 	}
 	vec3 radiance = screen_radiance;
-	float hit_distance = t_clear;	// a screen hit stops just past its last clear step
-	if (confidence < 1.0)
+	float hit_distance = screen_clear_distance;	// a screen hit stops just past its last clear step
+	if (screen_hit_confidence < 1.0)
 	{
-		int level = max(sdf_finest_level(position.xyz), 0);
-		float voxel = sdf_voxel_size(level);
+		int level = max(sdf_finest_level(probe_position.xyz), 0);
+		float voxel_size = sdf_voxel_size(level);
 		// Continue past what the screen trace cleared; the normal offset keeps the SDF off its own surface.
-		vec3 origin = position.xyz + normal * (1.5 * voxel) + dir * t_clear;
+		vec3 sdf_ray_origin = probe_position.xyz + probe_normal * (1.5 * voxel_size) + ray_direction * screen_clear_distance;
 		SdfHit hit;
-		bool found = sdf_trace(origin, dir, 1.0e4, hit);
-		vec3 world = found ? sdf_sample_hit_radiance(hit.level, hit.position, dir).rgb : sdf_sample_sky(dir);
-		radiance = mix(world, screen_radiance, confidence);
-		if (confidence < 0.5) hit_distance = found ? distance(hit.position, position.xyz) : SKY_HIT_DISTANCE;
+		bool hit_found = sdf_trace(sdf_ray_origin, ray_direction, 1.0e4, hit);
+		vec3 world_radiance = hit_found ? sdf_sample_hit_radiance(hit.level, hit.position, ray_direction).rgb : sdf_sample_sky(ray_direction);
+		radiance = mix(world_radiance, screen_radiance, screen_hit_confidence);
+		if (screen_hit_confidence < 0.5) hit_distance = hit_found ? distance(hit.position, probe_position.xyz) : SKY_HIT_DISTANCE;
 	}
 	sample_radiance[gl_LocalInvocationIndex] = radiance;
-	sample_texel[gl_LocalInvocationIndex] = target;
+	sample_texel[gl_LocalInvocationIndex] = target_texel_index;
 	sample_distance[gl_LocalInvocationIndex] = hit_distance;
 	barrier();
-	vec3 sum = vec3(0.0);
+	vec3 radiance_sum = vec3(0.0);
 	float distance_sum = 0.0;
-	float count = 0.0;
-	for (uint i = 0u; i < uint(SDF_PROBE_RES * SDF_PROBE_RES); ++i)
+	float sample_count = 0.0;
+	for (uint sample_index = 0u; sample_index < uint(SDF_PROBE_RES * SDF_PROBE_RES); ++sample_index)
 	{
-		if (sample_texel[i] != gl_LocalInvocationIndex) continue;
-		sum += sample_radiance[i];
-		distance_sum += sample_distance[i];
-		count += 1.0;
+		if (sample_texel[sample_index] != gl_LocalInvocationIndex) continue;
+		radiance_sum += sample_radiance[sample_index];
+		distance_sum += sample_distance[sample_index];
+		sample_count += 1.0;
 	}
-	imageStore(trace_image, texel, count > 0.0 ? vec4(sum, max(distance_sum, 1.0e-3 * count)) / count : vec4(0.0));
+	imageStore(trace_image, atlas_texel, sample_count > 0.0 ? vec4(radiance_sum, max(distance_sum, 1.0e-3 * sample_count)) / sample_count : vec4(0.0));
 }

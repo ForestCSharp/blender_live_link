@@ -17,7 +17,7 @@ layout(push_constant) uniform PushConstants
 	mat4 view_projection;
 	vec4 level_origin_voxel;
 	ivec4 level;
-} pc;
+} push_constants;
 
 layout(set = 1, binding = 0, rgba8) uniform writeonly image3D albedo_image;
 layout(set = 1, binding = 1, rgba8) uniform writeonly image3D normal_emission_image;
@@ -27,15 +27,15 @@ layout(location = 0) out vec4 out_unused;	// dummy target; color writes are mask
 void main()
 {
 	out_unused = vec4(0.0);
-	ivec3 voxel = ivec3(floor((in_world_position.xyz - pc.level_origin_voxel.xyz) / pc.level_origin_voxel.w));
-	if (any(lessThan(voxel, ivec3(0))) || any(greaterThanEqual(voxel, ivec3(SDF_LEVEL_RES))))
+	ivec3 voxel_coord = ivec3(floor((in_world_position.xyz - push_constants.level_origin_voxel.xyz) / push_constants.level_origin_voxel.w));
+	if (any(lessThan(voxel_coord, ivec3(0))) || any(greaterThanEqual(voxel_coord, ivec3(SDF_LEVEL_RES))))
 	{
 		return;
 	}
 	GeometryMaterialSample material_sample = geometry_sample_material(in_material_index, in_texcoord);
-	ivec3 texel = ivec3(voxel.xy, voxel.z + pc.level.x * SDF_LEVEL_RES);
-	vec3 n = normalize(in_world_normal.xyz);
+	ivec3 texel = ivec3(voxel_coord.xy, voxel_coord.z + push_constants.level.x * SDF_LEVEL_RES);
+	vec3 world_normal = normalize(in_world_normal.xyz);
 	imageStore(albedo_image, texel, vec4(clamp(material_sample.color.rgb, 0.0, 1.0), 1.0));
 	imageStore(normal_emission_image, texel,
-		vec4(n * 0.5 + 0.5, sdf_encode_emission(material_sample.roughness_metallic_emissive.b)));
+		vec4(world_normal * 0.5 + 0.5, sdf_encode_emission(material_sample.roughness_metallic_emissive.b)));
 }

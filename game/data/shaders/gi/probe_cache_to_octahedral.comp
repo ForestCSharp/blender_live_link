@@ -22,10 +22,10 @@ layout(set = 0, binding = 1) uniform samplerCube cache_surface_cube;
 layout(set = 0, binding = 2) uniform samplerCube cache_normal_cube;
 layout(set = 0, binding = 3) uniform samplerCube cache_hit_cube;
 
-layout(set = 0, binding = 4, rgba32f) uniform writeonly image2D out_moments;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D out_moments;
 layout(set = 0, binding = 5, rgba8) uniform writeonly image2D out_cache_surface;
 layout(set = 0, binding = 6, rgba8) uniform writeonly image2D out_cache_normal;
-layout(set = 0, binding = 7, rg32f) uniform writeonly image2D out_cache_hit;
+layout(set = 0, binding = 7, rg16f) uniform writeonly image2D out_cache_hit;
 
 #define CUBE_MOMENT_BLUR_IMPORTANCE_SAMPLE_COUNT 64u
 #define CUBE_MOMENT_BLUR_POWER_COSINE_EXPONENT 32.0

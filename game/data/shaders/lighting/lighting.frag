@@ -447,18 +447,18 @@ bool gi_blend_cell(
 				direction_from_probe, probe.atlas_idx, moments_atlas_total_size, moments_atlas_entry_size);
 			vec4 moments = texture(octahedral_depth_texture, depth_uv);
 			float clamped_distance = min(distance_to_pixel, max(probe.max_radial_depth, 0.00001));
+			float normalized_depth = clamp(clamped_distance / max(probe.max_radial_depth, 0.00001), 0.0, 1.0);
 			if (probe_occlusion_mode == PROBE_OCCLUSION_MODE_EVRP4)
 			{
-				float normalized_depth = clamp(clamped_distance / max(probe.max_radial_depth, 0.00001), 0.0, 1.0);
 				vec2 warped_depth = evrp_warp_depth(normalized_depth);
 				float positive = chebyshev_upper_bound(moments.x, moments.y, warped_depth.x, 0.00001);
 				float negative = chebyshev_upper_bound(moments.z, moments.w, warped_depth.y, 0.00001);
 				weight *= reduce_light_bleeding(min(positive, negative), 0.2);
 			}
-			else if (clamped_distance > moments.x)
+			else if (normalized_depth > moments.x)
 			{
-				float variance = max(abs(square(moments.x) - moments.y), 0.0001);
-				float visibility = variance / (variance + square(clamped_distance - moments.x));
+				float variance = max(abs(square(moments.x) - moments.y), 0.00001);
+				float visibility = variance / (variance + square(normalized_depth - moments.x));
 				weight *= reduce_light_bleeding(visibility, 0.2);
 			}
 		}

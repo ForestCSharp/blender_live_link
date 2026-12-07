@@ -10,17 +10,17 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(set = 0, binding = 0, r32ui) uniform readonly uimage3D seeds_in;
 layout(set = 0, binding = 1, r16f) uniform writeonly image3D distance_image;
 
-layout(push_constant) uniform PushConstants { ivec4 level; vec4 voxel_size; } pc;
+layout(push_constant) uniform PushConstants { ivec4 level; vec4 voxel_size; } push_constants;
 
 void main()
 {
-	ivec3 voxel = ivec3(gl_GlobalInvocationID);
-	uint seed = imageLoad(seeds_in, voxel).r;
+	ivec3 voxel_coord = ivec3(gl_GlobalInvocationID);
+	uint nearest_seed = imageLoad(seeds_in, voxel_coord).r;
 	float distance_world = 60000.0;	// no geometry in this level
-	if (seed != SDF_JFA_INVALID)
+	if (nearest_seed != SDF_JFA_INVALID)
 	{
-		vec3 delta = vec3(sdf_jfa_unpack(seed) - voxel);
-		distance_world = max(length(delta) - 0.5, 0.0) * pc.voxel_size.x;
+		vec3 voxel_delta = vec3(sdf_jfa_unpack(nearest_seed) - voxel_coord);
+		distance_world = max(length(voxel_delta) - 0.5, 0.0) * push_constants.voxel_size.x;
 	}
-	imageStore(distance_image, ivec3(voxel.xy, voxel.z + pc.level.x * SDF_LEVEL_RES), vec4(distance_world));
+	imageStore(distance_image, ivec3(voxel_coord.xy, voxel_coord.z + push_constants.level.x * SDF_LEVEL_RES), vec4(distance_world));
 }

@@ -9,28 +9,28 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(set = 0, binding = 0, r32ui) uniform readonly uimage3D seeds_in;
 layout(set = 0, binding = 1, r32ui) uniform writeonly uimage3D seeds_out;
 
-layout(push_constant) uniform PushConstants { ivec4 step_size; } pc;
+layout(push_constant) uniform PushConstants { ivec4 step_size; } push_constants;
 
 void main()
 {
-	ivec3 voxel = ivec3(gl_GlobalInvocationID);
-	uint best = SDF_JFA_INVALID;
-	int best_distance = 0x7FFFFFFF;
-	for (int z = -1; z <= 1; ++z)
-	for (int y = -1; y <= 1; ++y)
-	for (int x = -1; x <= 1; ++x)
+	ivec3 voxel_coord = ivec3(gl_GlobalInvocationID);
+	uint nearest_seed = SDF_JFA_INVALID;
+	int nearest_distance_squared = 0x7FFFFFFF;
+	for (int offset_z = -1; offset_z <= 1; ++offset_z)
+	for (int offset_y = -1; offset_y <= 1; ++offset_y)
+	for (int offset_x = -1; offset_x <= 1; ++offset_x)
 	{
-		ivec3 neighbor = voxel + ivec3(x, y, z) * pc.step_size.x;
-		if (any(lessThan(neighbor, ivec3(0))) || any(greaterThanEqual(neighbor, ivec3(SDF_LEVEL_RES)))) continue;
-		uint seed = imageLoad(seeds_in, neighbor).r;
-		if (seed == SDF_JFA_INVALID) continue;
-		ivec3 delta = sdf_jfa_unpack(seed) - voxel;
-		int distance_squared = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
-		if (distance_squared < best_distance)
+		ivec3 neighbor_coord = voxel_coord + ivec3(offset_x, offset_y, offset_z) * push_constants.step_size.x;
+		if (any(lessThan(neighbor_coord, ivec3(0))) || any(greaterThanEqual(neighbor_coord, ivec3(SDF_LEVEL_RES)))) continue;
+		uint candidate_seed = imageLoad(seeds_in, neighbor_coord).r;
+		if (candidate_seed == SDF_JFA_INVALID) continue;
+		ivec3 voxel_delta = sdf_jfa_unpack(candidate_seed) - voxel_coord;
+		int distance_squared = voxel_delta.x * voxel_delta.x + voxel_delta.y * voxel_delta.y + voxel_delta.z * voxel_delta.z;
+		if (distance_squared < nearest_distance_squared)
 		{
-			best_distance = distance_squared;
-			best = seed;
+			nearest_distance_squared = distance_squared;
+			nearest_seed = candidate_seed;
 		}
 	}
-	imageStore(seeds_out, voxel, uvec4(best));
+	imageStore(seeds_out, voxel_coord, uvec4(nearest_seed));
 }

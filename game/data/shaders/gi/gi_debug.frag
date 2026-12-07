@@ -82,8 +82,8 @@ void main()
 		if (probe_vis_mode == 0) color = texture(lighting_atlas, atlas_uv);
 		else if (probe_vis_mode == 1) color = vec4(sample_sh9(probe_index, normal), 1.0);
 		else if (probe_vis_mode == 2) color = vec4(sample_sg9(probe_index, normal), 1.0);
-		else if (probe_vis_mode == 3) color = vec4(vec3(clamp(texture(depth_atlas, depth_uv).x / max(probe.max_radial_depth, 0.00001), 0.0, 1.0)), 1.0);
-		else if (probe_vis_mode == 4) color = vec4(vec3(clamp(texture(depth_atlas, depth_uv).y / max(probe.max_radial_depth * probe.max_radial_depth, 0.00001), 0.0, 1.0)), 1.0);
+		else if (probe_vis_mode == 3) color = vec4(vec3(clamp(texture(depth_atlas, depth_uv).x, 0.0, 1.0)), 1.0);
+		else if (probe_vis_mode == 4) color = vec4(vec3(clamp(texture(depth_atlas, depth_uv).y, 0.0, 1.0)), 1.0);
 		else if (probe_vis_mode == 5) color = vec4(vec3(clamp((texture(depth_atlas, depth_uv).x - 1.0) / (exp(5.0) - 1.0), 0.0, 1.0)), 1.0);
 		// Diffuse-only probes (no specular slot) show dark grey.
 		else color = probe.specular_atlas_idx >= 0 ? vec4(sample_specular(probe, normal), 1.0) : vec4(0.15, 0.15, 0.15, 1.0);

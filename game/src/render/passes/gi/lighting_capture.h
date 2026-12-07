@@ -176,7 +176,7 @@ struct ProbeRelightBand
 // lighting (16^2 entries on the moments slot grid). Relighting reads it.
 static constexpr VkFormat GI_CACHE_SURFACE_FORMAT = VK_FORMAT_R8G8B8A8_UNORM;	// albedo.rgb, roughness
 static constexpr VkFormat GI_CACHE_NORMAL_FORMAT = VK_FORMAT_R8G8B8A8_UNORM;	// normal * 0.5 + 0.5, metallic
-static constexpr VkFormat GI_CACHE_HIT_FORMAT = VK_FORMAT_R32G32_SFLOAT;		// hit distance (0 = sky), emission
+static constexpr VkFormat GI_CACHE_HIT_FORMAT = VK_FORMAT_R16G16_SFLOAT;		// hit distance (0 = sky), emission
 
 struct LightingCapture
 {
@@ -253,7 +253,7 @@ struct LightingCapture
 
 	bool is_initialized = false;
 
-	VkFormat color_format = VK_FORMAT_R32G32B32A32_SFLOAT;
+	VkFormat color_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 	VkPipeline create_capture_geometry_pipeline(VulkanContext* ctx, const char* in_vert_path, bool in_skinned)
 	{
