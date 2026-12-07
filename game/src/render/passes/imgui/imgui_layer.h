@@ -851,6 +851,9 @@ namespace ImGuiLayer
                     static const char* bake_status_names[] = { "Not baked", "Baking", "Baked (not saved)", "Loaded", "Saved", "Save failed", "Edited (Bake to save)" };
                     if (state.gi.is_updating)
                         ImGui::Text("GI bake: baking %d / %zu", gi_scene.probe_idx_to_update, gi_scene.probes.length());
+                    else if (state.gi.bake_status == EGiBakeStatus::Saved || state.gi.bake_status == EGiBakeStatus::Loaded)
+                        ImGui::Text("GI bake: %s (%.1f MiB)", bake_status_names[(i32) state.gi.bake_status],
+                            (f64) state.gi.bake_bytes / (1024.0 * 1024.0));
                     else
                         ImGui::Text("GI bake: %s", bake_status_names[(i32) state.gi.bake_status]);
                     if (gi_scene.recapture_cursor < (i32) gi_scene.recapture_queue.length())

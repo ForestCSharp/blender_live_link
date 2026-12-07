@@ -34,10 +34,14 @@ def default_address():
 
 
 class LiveLinkTransport:
-    RETRY_SECONDS = 1.0
+    # A refused loopback connect costs microseconds, so retry quickly: the
+    # initial sync should start as soon as the game listens.
+    RETRY_SECONDS = 0.1
     TIMEOUT_SECONDS = 5.0
-    TICK_SECONDS = 0.002
-    TICK_BYTES = 256 * 1024
+    # Per-poll send budget: drains a large payload fast while staying under
+    # one UI frame on Blender's main thread.
+    TICK_SECONDS = 0.008
+    SEND_BUFFER_BYTES = 4 * 1024 * 1024  # under the default macOS kern.ipc.maxsockbuf
 
     def __init__(self, address=None, *, socket_factory=socket.socket,
                  clock=time.monotonic, select_fn=select.select):
@@ -95,6 +99,8 @@ class LiveLinkTransport:
                 self.socket.setblocking(False)
                 if hasattr(socket, 'SO_NOSIGPIPE'):
                     self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_NOSIGPIPE, 1)
+                # A larger kernel buffer lets each poll hand off more of a big payload.
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, self.SEND_BUFFER_BYTES)
                 result = self.socket.connect_ex(self.address)
                 if result in (0, errno.EISCONN):
                     self._connected()
@@ -128,17 +134,14 @@ class LiveLinkTransport:
                 return
             if started >= self.deadline:
                 raise TimeoutError('Send stalled')
-            sent_this_tick = 0
-            while writable and sent_this_tick < self.TICK_BYTES and self.clock() - started < self.TICK_SECONDS:
-                remaining = min(len(self.payload) - self.offset, self.TICK_BYTES - sent_this_tick)
+            while writable and self.clock() - started < self.TICK_SECONDS:
                 try:
-                    sent = self.socket.send(self.payload[self.offset:self.offset + remaining])
+                    sent = self.socket.send(self.payload[self.offset:])
                 except (BlockingIOError, InterruptedError):
                     break
                 if sent == 0:
                     raise ConnectionError('Send returned zero')
                 self.offset += sent
-                sent_this_tick += sent
                 self.deadline = self.clock() + self.TIMEOUT_SECONDS
                 if self.offset == len(self.payload):
                     callback = self.on_complete

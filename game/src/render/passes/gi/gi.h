@@ -817,6 +817,7 @@ void gi_scene_save_bake(VulkanContext* ctx, GI_Scene& in_gi_scene, State& in_sta
 	vmaDestroyBuffer(ctx->allocator, staging.buffer, staging.allocation);
 
 	in_state.gi.bake_status = saved ? EGiBakeStatus::Saved : EGiBakeStatus::SaveFailed;
+	in_state.gi.bake_bytes = total_bytes;
 	printf("GI bake %s: %s (%.1f MiB)\n", saved ? "saved" : "SAVE FAILED", path.c_str(),
 		(f64) total_bytes / (1024.0 * 1024.0));
 }
@@ -1007,6 +1008,7 @@ void gi_scene_rebuild_layout(VulkanContext* ctx, GI_Scene& out_gi_scene, State& 
 	in_state.gi.is_updating = false;
 	in_state.gi.isolated_probe_index = -1;
 	in_state.gi.bake_status = bake_loaded ? EGiBakeStatus::Loaded : EGiBakeStatus::NotBaked;
+	in_state.gi.bake_bytes = bake_atlas_bytes;
 	out_gi_scene.relight_row_cursor = 0;
 	out_gi_scene.specular_relight_cursor = 0;
 	in_state.gi.relight_passes_remaining = State::GiState::relight_pass_count;

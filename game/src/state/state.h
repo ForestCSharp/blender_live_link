@@ -580,6 +580,7 @@ struct State
 		i32 relight_passes_remaining = relight_pass_count;
 		bool bake_persistence = true;	// load/save bin/gi_bakes/; automation turns it off
 		EGiBakeStatus bake_status = EGiBakeStatus::NotBaked;
+		u64 bake_bytes = 0; // size of the saved or loaded bake, shown in the GI UI
 		std::string scene_key;			// "<blend stem>/<scene>" from live link
 		// World bounds of GI objects edited since the bake; gi_scene_update
 		// recaptures the probes that can see them. A layout rebuild clears it.

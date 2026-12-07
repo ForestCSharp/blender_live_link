@@ -2140,7 +2140,8 @@ def live_link_timer():
     if not connection.is_connected():
         # A fresh full scene supersedes all offline dirty IDs.
         clear_batched_depsgraph_updates()
-        return 0.1
+        # A pending loopback connect finishes almost at once; check back soon.
+        return 0.01 if connection.transport.state == 'connecting' else 0.1
     if not connection.transport.ready:
         return 0.01
     if time.monotonic() < export_retry_at:
